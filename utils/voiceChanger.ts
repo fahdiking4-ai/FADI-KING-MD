@@ -159,12 +159,36 @@ let lastVoiceDiagnostic: VoiceDiagnosticState = {
 };
 
 export function getLastVoiceDiagnostic(): VoiceDiagnosticState {
-  return {
-    ...lastVoiceDiagnostic,
-    requestedVoiceId:
-      lastVoiceDiagnostic.status === 'untested'
-        ? resolveActiveElevenLabsVoiceId()
-        : lastVoiceDiagnostic.requestedVoiceId,
+  const activeVoiceId = resolveActiveElevenLabsVoiceId();
+  if (
+    lastVoiceDiagnostic.status === 'untested' ||
+    lastVoiceDiagnostic.requestedVoiceId !== activeVoiceId
+  ) {
+    return {
+      status: 'untested',
+      requestedVoiceId: activeVoiceId,
+      actualVoiceId: activeVoiceId,
+      actualProvider: null,
+      fallbackTriggered: false,
+      httpStatus: null,
+      message: `Voice ID ${activeVoiceId} switched live — ready for verification or voice reply.`,
+      checkedAt: null,
+    };
+  }
+  return { ...lastVoiceDiagnostic };
+}
+
+export function resetVoiceDiagnosticState(voiceId?: string): void {
+  const target = (voiceId || resolveActiveElevenLabsVoiceId()).trim();
+  lastVoiceDiagnostic = {
+    status: 'untested',
+    requestedVoiceId: target,
+    actualVoiceId: target,
+    actualProvider: null,
+    fallbackTriggered: false,
+    httpStatus: null,
+    message: `Voice ID ${target} updated live.`,
+    checkedAt: null,
   };
 }
 

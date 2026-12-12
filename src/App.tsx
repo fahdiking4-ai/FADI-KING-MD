@@ -483,6 +483,7 @@ export default function App() {
             {adminTab === 'controls' && (
               <BotControls
                 config={adminStatus?.config || null}
+                liveAiSettings={adminStatus?.aiSettings}
                 groups={groups}
                 adminToken={adminToken}
                 onRefresh={refreshAll}

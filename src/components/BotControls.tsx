@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Crown, PhoneOff, Plus, Radio, Save, Send, Shield, ShieldAlert, Trash2 } from 'lucide-react';
 import type {
+  AdminAiSettingsView,
   BlockedCallerEntry,
   BotConfigView,
   GroupConfig,
@@ -11,6 +12,7 @@ import { BotAiSettingsSection } from './BotAiSettingsSection';
 
 interface BotControlsProps {
   config: BotConfigView | null;
+  liveAiSettings?: AdminAiSettingsView;
   groups: GroupConfig[];
   adminToken: string;
   onRefresh: () => Promise<void>;
@@ -173,7 +175,13 @@ function normalizeBotConfigForm(cfg: Partial<BotConfigView>): BotConfigView {
   };
 }
 
-export function BotControls({ config, groups, adminToken, onRefresh }: BotControlsProps) {
+export function BotControls({
+  config,
+  liveAiSettings,
+  groups,
+  adminToken,
+  onRefresh,
+}: BotControlsProps) {
   const [form, setForm] = useState<BotConfigView>(() =>
     config ? normalizeBotConfigForm(config) : DEFAULT_BOT_CONFIG_FORM
   );
@@ -465,6 +473,7 @@ export function BotControls({ config, groups, adminToken, onRefresh }: BotContro
       <BotAiSettingsSection
         adminToken={adminToken}
         config={config}
+        liveAiSettings={liveAiSettings}
         groups={groups}
         onRefresh={onRefresh}
         onConfigSynced={(nextCfg) => {

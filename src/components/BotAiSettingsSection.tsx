@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Check,
   CheckCircle2,
   Database,
   Eye,
@@ -15,6 +16,7 @@ import {
   Save,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Users,
   Volume2,
 } from 'lucide-react';
@@ -29,6 +31,7 @@ import type {
 interface BotAiSettingsSectionProps {
   adminToken: string;
   config: BotConfigView | null;
+  liveAiSettings?: AdminAiSettingsView;
   groups?: GroupConfig[];
   onRefresh: () => Promise<void>;
   onConfigSynced?: (cfg: Partial<BotConfigView>) => void;
@@ -79,13 +82,17 @@ function formatSourceLabel(source: KeyConfigSource): string {
 export function BotAiSettingsSection({
   adminToken,
   config,
+  liveAiSettings,
   groups = [],
   onRefresh,
   onConfigSynced,
 }: BotAiSettingsSectionProps) {
-  const [settings, setSettings] = useState<AdminAiSettingsView | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [settings, setSettings] = useState<AdminAiSettingsView | null>(
+    () => liveAiSettings || null
+  );
+  const [loading, setLoading] = useState(!liveAiSettings);
   const [saving, setSaving] = useState(false);
+  const [switchingVoiceId, setSwitchingVoiceId] = useState<string | null>(null);
   const [testingVoice, setTestingVoice] = useState(false);
   const [togglingMode, setTogglingMode] = useState<JarvisOutputMode | null>(null);
   const [togglingIb, setTogglingIb] = useState(false);
@@ -94,9 +101,14 @@ export function BotAiSettingsSection({
 
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [elevenLabsApiKey, setElevenLabsApiKey] = useState('');
-  const [elevenLabsVoiceId, setElevenLabsVoiceId] = useState('');
+  const [elevenLabsVoiceId, setElevenLabsVoiceId] = useState(
+    () => liveAiSettings?.elevenLabsVoiceId || ''
+  );
+  const [newVoiceIdInput, setNewVoiceIdInput] = useState('');
+  const [newVoiceLabelInput, setNewVoiceLabelInput] = useState('');
   const [showGemini, setShowGemini] = useState(false);
   const [showElevenLabs, setShowElevenLabs] = useState(false);
+  const voiceInputDirtyRef = useRef(false);
 
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -110,7 +122,9 @@ export function BotAiSettingsSection({
       if (data.ok && data.aiSettings) {
         const next: AdminAiSettingsView = data.aiSettings;
         setSettings(next);
-        setElevenLabsVoiceId(next.elevenLabsVoiceId || '');
+        if (!voiceInputDirtyRef.current) {
+          setElevenLabsVoiceId(next.elevenLabsVoiceId || '');
+        }
       }
     } catch {
       // Ignore transient polling error
@@ -122,6 +136,16 @@ export function BotAiSettingsSection({
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  // Real-time sync when status polls update (including changes made via WhatsApp .jarvis command)
+  useEffect(() => {
+    if (!liveAiSettings) return;
+    setSettings(liveAiSettings);
+    if (!voiceInputDirtyRef.current) {
+      setElevenLabsVoiceId(liveAiSettings.elevenLabsVoiceId || '');
+    }
+    setLoading(false);
+  }, [liveAiSettings]);
 
   // Keep enabled flags aligned if updated via WhatsApp commands (.ai on/off)
   useEffect(() => {
@@ -225,11 +249,80 @@ export function BotAiSettingsSection({
         'API keys, Voice ID & Fadi King Digital Assistant settings saved and applied immediately.'
       );
       if (ok) {
+        voiceInputDirtyRef.current = false;
         setGeminiApiKey('');
         setElevenLabsApiKey('');
       }
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleApplyVoiceIdLive(voiceIdToApply: string, customLabel?: string) {
+    const cleanId = voiceIdToApply.trim();
+    if (!cleanId) {
+      setFeedback({ type: 'err', text: 'Enter a valid ElevenLabs Voice ID first.' });
+      return;
+    }
+    setSwitchingVoiceId(cleanId);
+    try {
+      const ok = await applySettingsPayload(
+        {
+          elevenLabsVoiceId: cleanId,
+          ...(customLabel?.trim() ? { voiceLabel: customLabel.trim() } : {}),
+        },
+        `Voice ID switched live to ${cleanId} (applied immediately with no restart).`
+      );
+      if (ok) {
+        voiceInputDirtyRef.current = false;
+        setElevenLabsVoiceId(cleanId);
+      }
+    } finally {
+      setSwitchingVoiceId(null);
+    }
+  }
+
+  async function handleAddNewVoiceId(activateNow: boolean) {
+    const cleanId = newVoiceIdInput.trim();
+    if (!cleanId) {
+      setFeedback({ type: 'err', text: 'Paste a new ElevenLabs Voice ID to add.' });
+      return;
+    }
+    setSwitchingVoiceId(cleanId);
+    try {
+      const cleanLabel = newVoiceLabelInput.trim();
+      const ok = await applySettingsPayload(
+        {
+          addVoiceId: cleanId,
+          ...(cleanLabel ? { addVoiceLabel: cleanLabel } : {}),
+          activateAddedVoice: activateNow,
+        },
+        activateNow
+          ? `Added Voice ID ${cleanId}${cleanLabel ? ` (${cleanLabel})` : ''} and activated live immediately.`
+          : `Saved Voice ID ${cleanId}${cleanLabel ? ` (${cleanLabel})` : ''} to your Voice Library.`
+      );
+      if (ok) {
+        voiceInputDirtyRef.current = false;
+        if (activateNow) {
+          setElevenLabsVoiceId(cleanId);
+        }
+        setNewVoiceIdInput('');
+        setNewVoiceLabelInput('');
+      }
+    } finally {
+      setSwitchingVoiceId(null);
+    }
+  }
+
+  async function handleRemoveSavedVoiceId(voiceIdToRemove: string) {
+    setSwitchingVoiceId(voiceIdToRemove);
+    try {
+      await applySettingsPayload(
+        { removeVoiceId: voiceIdToRemove },
+        `Removed Voice ID ${voiceIdToRemove} from saved list.`
+      );
+    } finally {
+      setSwitchingVoiceId(null);
     }
   }
 
@@ -272,10 +365,13 @@ export function BotAiSettingsSection({
   ) {
     setSaving(true);
     try {
-      await applySettingsPayload(
+      const ok = await applySettingsPayload(
         { [field]: true },
         `Cleared saved Admin DB override for ${label}.`
       );
+      if (ok && field === 'clearElevenLabsVoiceId') {
+        voiceInputDirtyRef.current = false;
+      }
     } finally {
       setSaving(false);
     }
@@ -785,22 +881,33 @@ export function BotAiSettingsSection({
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <input
                 id="admin-elevenlabs-voice-id"
                 type="text"
                 value={elevenLabsVoiceId}
-                onChange={(e) => setElevenLabsVoiceId(e.target.value)}
+                onChange={(e) => {
+                  voiceInputDirtyRef.current = true;
+                  setElevenLabsVoiceId(e.target.value);
+                }}
                 placeholder="hO2yZ8lxM3axUxL8OeKX"
-                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
+                className="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
               />
+              <button
+                type="button"
+                disabled={Boolean(switchingVoiceId) || saving || !elevenLabsVoiceId.trim()}
+                onClick={() => void handleApplyVoiceIdLive(elevenLabsVoiceId)}
+                className="px-2.5 py-2.5 rounded-xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-[11px] font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {switchingVoiceId === elevenLabsVoiceId.trim() ? 'Live...' : 'Apply Live'}
+              </button>
               <button
                 type="button"
                 disabled={testingVoice || saving}
                 onClick={() => void handleTestVoiceId()}
-                className="px-3 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-[11px] font-semibold text-[#DDD6FE] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="px-2.5 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-[11px] font-semibold text-[#DDD6FE] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
-                {testingVoice ? 'Testing...' : 'Test ID'}
+                {testingVoice ? '...' : 'Test'}
               </button>
             </div>
 
@@ -821,6 +928,155 @@ export function BotAiSettingsSection({
               )}
             </div>
           </div>
+        </div>
+
+        {/* Live Voice ID Switcher & Add-New Voice Library (100% Live Update + WhatsApp .jarvis Sync) */}
+        <div className="rounded-xl bg-[#0A0714]/85 border border-[#8B5CF6]/25 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold text-white flex items-center gap-2">
+                <Mic className="w-3.5 h-3.5 text-[#A78BFA]" />
+                <span>Live Voice ID Manager (Add New or Switch Live)</span>
+              </h4>
+              <p className="text-[11px] text-[#9E97C2] mt-0.5">
+                Add new ElevenLabs Voice IDs or switch between saved IDs anytime—changes apply live
+                instantly without restarting, and sync with WhatsApp{' '}
+                <span className="font-mono text-[#D5D0ED]">.jarvis voice &lt;ID&gt;</span>.
+              </p>
+            </div>
+            <span className="text-[10px] font-mono px-2.5 py-1 rounded-md bg-[#8B5CF6]/15 border border-[#8B5CF6]/35 text-[#DDD6FE]">
+              LIVE ID: {settings?.elevenLabsVoiceId || 'hO2yZ8lxM3axUxL8OeKX'}
+            </span>
+          </div>
+
+          {/* Add New Voice ID Controls */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+            <input
+              type="text"
+              value={newVoiceIdInput}
+              onChange={(e) => setNewVoiceIdInput(e.target.value)}
+              placeholder="Paste new ElevenLabs Voice ID (e.g. hO2yZ8lxM3axUxL8OeKX)"
+              aria-label="New ElevenLabs Voice ID"
+              className="md:col-span-5 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
+            />
+            <input
+              type="text"
+              value={newVoiceLabelInput}
+              onChange={(e) => setNewVoiceLabelInput(e.target.value)}
+              placeholder="Voice label (optional, e.g. Urdu Female 2)"
+              aria-label="New Voice Label"
+              className="md:col-span-3 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
+            />
+            <div className="md:col-span-4 flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!newVoiceIdInput.trim() || Boolean(switchingVoiceId) || saving}
+                onClick={() => void handleAddNewVoiceId(true)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add &amp; Use Live</span>
+              </button>
+              <button
+                type="button"
+                disabled={!newVoiceIdInput.trim() || Boolean(switchingVoiceId) || saving}
+                onClick={() => void handleAddNewVoiceId(false)}
+                className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs font-medium text-[#D5D0ED] whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                Save Only
+              </button>
+            </div>
+          </div>
+
+          {/* Saved Voice IDs */}
+          <div className="space-y-2">
+            <div className="text-[11px] font-medium text-[#B8B2D8]">Saved Voice IDs</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {(settings?.savedVoiceIds || []).map((entry) => {
+                const isLive = settings?.elevenLabsVoiceId === entry.id;
+                const isBusy = switchingVoiceId === entry.id;
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 border transition-colors ${
+                      isLive
+                        ? 'bg-[#8B5CF6]/15 border-[#A78BFA]/60'
+                        : 'bg-[#06040E]/90 border-white/[0.08]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-white truncate">
+                          {entry.label}
+                        </span>
+                        {isLive && (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 shrink-0">
+                            <Check className="w-2.5 h-2.5" />
+                            LIVE
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-[#9E97C2] truncate">{entry.id}</div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isLive && (
+                        <button
+                          type="button"
+                          disabled={Boolean(switchingVoiceId) || saving}
+                          onClick={() => void handleApplyVoiceIdLive(entry.id, entry.label)}
+                          className="px-2.5 py-1 rounded-lg bg-[#8B5CF6]/80 hover:bg-[#8B5CF6] text-[10px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                        >
+                          {isBusy ? '...' : 'Use Live'}
+                        </button>
+                      )}
+                      {entry.id !== 'hO2yZ8lxM3axUxL8OeKX' && (
+                        <button
+                          type="button"
+                          disabled={Boolean(switchingVoiceId) || saving}
+                          onClick={() => void handleRemoveSavedVoiceId(entry.id)}
+                          aria-label={`Remove Voice ID ${entry.id}`}
+                          className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-rose-500/20 text-[#9E97C2] hover:text-rose-300 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Built-In ElevenLabs Female Voice Presets */}
+          {settings?.presetVoices && settings.presetVoices.length > 0 && (
+            <div className="space-y-2 pt-1 border-t border-white/[0.06]">
+              <div className="text-[11px] font-medium text-[#B8B2D8]">
+                Quick Built-In Female Presets (One-Click Live Switch)
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {settings.presetVoices.map((preset) => {
+                  const isLive = settings?.elevenLabsVoiceId === preset.id;
+                  return (
+                    <button
+                      key={preset.presetKey}
+                      type="button"
+                      disabled={Boolean(switchingVoiceId) || saving}
+                      onClick={() => void handleApplyVoiceIdLive(preset.id, preset.label)}
+                      title={`${preset.description} (${preset.id})`}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                        isLive
+                          ? 'bg-[#8B5CF6]/25 border-[#A78BFA]/60 text-white'
+                          : 'bg-[#06040E]/90 border-white/[0.08] text-[#B8B2D8] hover:border-white/[0.2] hover:text-white'
+                      }`}
+                    >
+                      {preset.label.split(' (')[0]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {settings?.voiceDiagnostic &&

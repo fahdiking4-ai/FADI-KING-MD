@@ -1,4 +1,4 @@
-import { isValidPhone, loadConfig, normalizePhone, saveConfig } from '../config/bot.config.ts';
+import { isValidPhone, loadConfig, normalizePhone, saveConfig, saveConfigAndPersist } from '../config/bot.config.ts';
 import { applyAlwaysOnlinePresenceAcrossSockets } from '../handlers/connection.ts';
 import { dispatchOpenGcProtectedPost } from '../handlers/group.ts';
 import { anticallStore } from '../utils/anticallStore.ts';
@@ -35,7 +35,12 @@ import {
 import { getRandomDelayMs } from '../utils/rateLimiter.ts';
 import { executeMultiReport, reportStore } from '../utils/reportStore.ts';
 import { vipStore } from '../utils/vipStore.ts';
-import { maskApiKeyPreview } from '../utils/voiceChanger.ts';
+import {
+  FEMALE_VOICE_PRESETS,
+  isValidElevenLabsVoiceId,
+  maskApiKeyPreview,
+  verifyElevenLabsVoiceId,
+} from '../utils/voiceChanger.ts';
 import type { BotCommand, CommandContext } from './types.ts';
 
 function sleep(ms: number): Promise<void> {
@@ -1339,8 +1344,8 @@ export const ownerCommands: BotCommand[] = [
     aliases: ['jarvis', 'jarvisai', 'femaleai'],
     category: 'owner',
     ownerOnly: true,
-    description: 'Fadi King Digital Assistant (Pakistani Urdu text + female voice) ko sirf current group ya IB mein ON/OFF kare',
-    usage: 'ai <on|off|text|voice|both|status>',
+    description: 'Fadi King Digital Assistant (Pakistani Urdu text + female voice) aur Voice ID live manage karein',
+    usage: 'jarvis <on|off|voice <ID|list|preset>|addvoice <ID> [name]|text|voice|both|status>',
     execute: async (ctx) => {
       if (!ctx.isActivePairedUser) {
         const msg = `⛔ Restricted Owner Command: This assistant command can only be executed by the user who has actively paired this bot.`;
@@ -1348,10 +1353,11 @@ export const ownerCommands: BotCommand[] = [
         return msg;
       }
 
-      const arg = ctx.args[0]?.toLowerCase() || '';
-      const arg1 = ctx.args[1]?.toLowerCase() || '';
+      const rawArg0 = (ctx.args[0] || '').trim();
+      const rawArg1 = (ctx.args[1] || '').trim();
+      const arg = rawArg0.toLowerCase();
+      const arg1 = rawArg1.toLowerCase();
       const cfg = loadConfig();
-      const summary = getJarvisStatusSummary();
 
       const formatModeLabel = (mode: string) =>
         mode === 'text_only'
@@ -1359,6 +1365,155 @@ export const ownerCommands: BotCommand[] = [
           : mode === 'voice_only'
             ? 'Voice Output Only'
             : 'Both Text & Voice';
+
+      const applyVoiceIdLive = async (rawTarget: string, labelArgs: string[]): Promise<string> => {
+        const cleanTarget = rawTarget.trim().replace(/^['"]|['"]$/g, '');
+        const lowerTarget = cleanTarget.toLowerCase();
+
+        if (!cleanTarget || lowerTarget === 'list' || lowerTarget === 'voices') {
+          const summaryNow = getJarvisStatusSummary();
+          const saved = vipStore.listSavedVoiceIds();
+          const savedLines = saved.map(
+            (v, idx) =>
+              `${idx + 1}. \`${v.id}\` — *${v.label}*${v.id === summaryNow.voiceId ? ' *(ACTIVE LIVE)*' : ''}`
+          );
+          const presetLines = FEMALE_VOICE_PRESETS.map(
+            (p) => `• \`${p.id}\` -> ${p.label} (\`${p.elevenLabsId}\`)`
+          );
+          const msg = [
+            `🎙️ *ElevenLabs Voice IDs (Live Switcher)*`,
+            `• Current Live ID: \`${summaryNow.voiceId}\` (${summaryNow.voiceIdSource})`,
+            '',
+            `*Saved Voice IDs:*`,
+            ...savedLines,
+            '',
+            `*Built-in Presets:*`,
+            ...presetLines,
+            '',
+            `*How to Add or Change Live:*`,
+            `• Add / Switch ID: \`${ctx.prefix}jarvis voice <VOICE_ID> [Name]\``,
+            `• Switch by # or preset: \`${ctx.prefix}jarvis voice 1\` / \`${ctx.prefix}jarvis voice urdu\``,
+            `• Delete saved ID: \`${ctx.prefix}jarvis voice del <ID|number>\``,
+          ].join('\n');
+          await ctx.reply(msg);
+          return msg;
+        }
+
+        if (lowerTarget === 'clear' || lowerTarget === 'reset') {
+          await vipStore.setRuntimeApiKeysAndPersist({ elevenLabsVoiceId: null });
+          const summaryNow = getJarvisStatusSummary();
+          const msg = `🎙️ Cleared DB Voice ID override.\n• Active Live Voice ID: \`${summaryNow.voiceId}\` (${summaryNow.voiceIdSource})`;
+          await ctx.reply(msg);
+          return msg;
+        }
+
+        if (lowerTarget === 'del' || lowerTarget === 'delete' || lowerTarget === 'remove') {
+          const delTarget = labelArgs.join(' ').trim();
+          const saved = vipStore.listSavedVoiceIds();
+          let targetId = delTarget;
+          if (/^\d+$/.test(delTarget)) {
+            const idx = Number(delTarget) - 1;
+            targetId = saved[idx]?.id || '';
+          }
+          if (!targetId || !isValidElevenLabsVoiceId(targetId)) {
+            const msg = `❌ Valid saved Voice ID ya number dein. Example: \`${ctx.prefix}jarvis voice del 2\``;
+            await ctx.reply(msg);
+            return msg;
+          }
+          const result = await vipStore.setRuntimeApiKeysAndPersist({ removeVoiceId: targetId });
+          const msg = `🗑️ Removed Voice ID \`${targetId}\` from saved list.\n• Active Live Voice ID: \`${result.keys.elevenLabsVoiceId || getJarvisStatusSummary().voiceId}\``;
+          await ctx.reply(msg);
+          return msg;
+        }
+
+        // Resolve by saved numeric index (e.g. ".jarvis voice 2")
+        let resolvedVoiceId = cleanTarget;
+        let resolvedLabel = labelArgs.join(' ').trim();
+        if (/^\d+$/.test(cleanTarget)) {
+          const saved = vipStore.listSavedVoiceIds();
+          const entry = saved[Number(cleanTarget) - 1];
+          if (!entry) {
+            const msg = `❌ Voice #${cleanTarget} nahi mila. \`${ctx.prefix}jarvis voices\` check karein.`;
+            await ctx.reply(msg);
+            return msg;
+          }
+          resolvedVoiceId = entry.id;
+          resolvedLabel = resolvedLabel || entry.label;
+        } else {
+          const matchedPreset = FEMALE_VOICE_PRESETS.find(
+            (p) => p.id.toLowerCase() === lowerTarget
+          );
+          if (matchedPreset) {
+            resolvedVoiceId = matchedPreset.elevenLabsId;
+            resolvedLabel = resolvedLabel || matchedPreset.label;
+          }
+        }
+
+        if (!isValidElevenLabsVoiceId(resolvedVoiceId)) {
+          const msg = `❌ Invalid ElevenLabs Voice ID \`${cleanTarget}\`.\nElevenLabs Voice IDs 10–60 alphanumeric characters ki hoti hain (e.g. \`hO2yZ8lxM3axUxL8OeKX\`).`;
+          await ctx.reply(msg);
+          return msg;
+        }
+
+        const savedRes = await vipStore.setRuntimeApiKeysAndPersist({
+          addVoiceId: resolvedVoiceId,
+          ...(resolvedLabel ? { addVoiceLabel: resolvedLabel } : {}),
+          activateAddedVoice: true,
+        });
+        const diagnostic = await verifyElevenLabsVoiceId(resolvedVoiceId).catch(() => null);
+        const persistLabel = savedRes.persistence.persistedToMongo
+          ? 'MongoDB + Live Memory'
+          : 'Database + Live Memory';
+
+        const diagLine = diagnostic
+          ? diagnostic.status === 'ok'
+            ? `• Verification: ✅ Live & Verified (${diagnostic.voiceName || resolvedVoiceId})`
+            : diagnostic.status === 'missing_key'
+              ? `• Verification: ⚠️ Saved live, lekin ELEVENLABS_API_KEY abhi set nahi hai`
+              : `• Verification Notice: ⚠️ ${diagnostic.message}`
+          : '';
+
+        const msg = [
+          `🎙️ *Voice ID Updated Live!*`,
+          `• Active Voice ID: \`${resolvedVoiceId}\``,
+          ...(resolvedLabel ? [`• Label: *${resolvedLabel}*`] : []),
+          `• Saved To: *${persistLabel}* (No restart needed)`,
+          ...(diagLine ? [diagLine] : []),
+        ].join('\n');
+        await ctx.reply(msg);
+        return msg;
+      };
+
+      // Voice ID add/change/list inside .jarvis
+      if (
+        arg === 'setvoice' ||
+        arg === 'addvoice' ||
+        arg === 'voiceid' ||
+        arg === 'changevoice' ||
+        arg === 'voices' ||
+        arg === 'add' ||
+        arg === 'change'
+      ) {
+        if (arg === 'voices') {
+          return applyVoiceIdLive('list', []);
+        }
+        return applyVoiceIdLive(rawArg1 || 'list', ctx.args.slice(2));
+      }
+
+      if (arg === 'voice' && rawArg1) {
+        return applyVoiceIdLive(rawArg1, ctx.args.slice(2));
+      }
+
+      // If user directly pasted a 15-60 char ElevenLabs Voice ID after .jarvis (e.g. ".jarvis hO2yZ8lxM3axUxL8OeKX")
+      if (
+        rawArg0 &&
+        !/^(on|off|text|text_only|voice|voice_only|both|mode|status|help|voices)$/i.test(rawArg0) &&
+        /^[A-Za-z0-9_-]{15,60}$/.test(rawArg0)
+      ) {
+        return applyVoiceIdLive(rawArg0, ctx.args.slice(1));
+      }
+
+      const summary = getJarvisStatusSummary();
 
       const requestedMode =
         arg === 'text' || arg === 'text_only'
@@ -1378,7 +1533,7 @@ export const ownerCommands: BotCommand[] = [
                 : null;
 
       if (requestedMode) {
-        const updated = saveConfig({ jarvisOutputMode: requestedMode });
+        const { config: updated } = await saveConfigAndPersist({ jarvisOutputMode: requestedMode });
         logger.info('assistant', `Fadi King Digital Assistant Output Mode set to ${requestedMode} by +${ctx.senderNumber || 'owner'}`);
         const msg = `🎙️ *Fadi King Assistant Output Mode Updated*\n• Output Mode: *${formatModeLabel(updated.jarvisOutputMode)}* (persisted in database)`;
         await ctx.reply(msg);
@@ -1411,7 +1566,7 @@ export const ownerCommands: BotCommand[] = [
           return msg;
         }
 
-        const updated = saveConfig({
+        const { config: updated } = await saveConfigAndPersist({
           ibAssistantEnabled: enabled,
           aiEnabled: enabled,
           jarvisEnabled: false,
@@ -1434,6 +1589,7 @@ export const ownerCommands: BotCommand[] = [
 
       const groupCfg = ctx.isGroup ? vipStore.getGroupConfig(ctx.chatId) : null;
       const scopeStatus = ctx.isGroup ? Boolean(groupCfg?.aiEnabled) : Boolean(cfg.ibAssistantEnabled);
+      const savedVoices = vipStore.listSavedVoiceIds();
       const msg = [
         `🎙️ *Fadi King Digital Assistant (Pakistani Urdu)*`,
         `• ${ctx.isGroup ? 'This Group Status' : 'Private IB Status'}: *${scopeStatus ? 'ON' : 'OFF'}*`,
@@ -1441,7 +1597,7 @@ export const ownerCommands: BotCommand[] = [
         `• Scope Control: Replies ONLY in activated IB or specifically activated groups`,
         `• Gemini Key: ${summary.geminiReady ? `✅ Configured (\`${summary.geminiPreview}\`)` : '❌ Not Set'}`,
         `• ElevenLabs Key: ${summary.elevenLabsReady ? `✅ Configured (\`${summary.elevenLabsPreview}\`)` : '❌ Not Set (Female TTS fallback)'}`,
-        `• Female Voice ID: \`${summary.voiceId}\``,
+        `• Live Voice ID: \`${summary.voiceId}\` (${savedVoices.length} saved)`,
         ...(summary.voiceDiagnostic.status !== 'untested'
           ? [
               `• Voice Status: ${
@@ -1453,8 +1609,10 @@ export const ownerCommands: BotCommand[] = [
           : []),
         '',
         `Usage:`,
-        `• \`${ctx.prefix}ai on\` / \`off\` — Activate or deactivate in current ${ctx.isGroup ? 'group' : 'IB'}`,
-        `• \`${ctx.prefix}ai text\` / \`voice\` / \`both\` — Set strict output mode via Admin Panel or WhatsApp`,
+        `• \`${ctx.prefix}jarvis on\` / \`off\` — Activate or deactivate in current ${ctx.isGroup ? 'group' : 'IB'}`,
+        `• \`${ctx.prefix}jarvis voice <VOICE_ID> [Name]\` — Add or switch Voice ID live`,
+        `• \`${ctx.prefix}jarvis voices\` — List saved Voice IDs & presets`,
+        `• \`${ctx.prefix}jarvis text\` / \`voice\` / \`both\` — Set strict output mode`,
       ].join('\n');
       await ctx.reply(msg);
       return msg;

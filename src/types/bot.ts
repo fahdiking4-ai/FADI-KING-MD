@@ -41,6 +41,19 @@ export interface VoiceDiagnosticView {
   checkedAt: string | null;
 }
 
+export interface SavedVoiceIdEntry {
+  id: string;
+  label: string;
+  addedAt: string;
+}
+
+export interface PresetVoiceOption {
+  id: string;
+  presetKey: string;
+  label: string;
+  description: string;
+}
+
 export interface AdminAiSettingsView {
   geminiConfigured: boolean;
   geminiPreview: string | null;
@@ -51,6 +64,8 @@ export interface AdminAiSettingsView {
   elevenLabsVoiceId: string;
   voiceIdSource: KeyConfigSource;
   voiceDiagnostic?: VoiceDiagnosticView;
+  savedVoiceIds?: SavedVoiceIdEntry[];
+  presetVoices?: PresetVoiceOption[];
   jarvisOutputMode: JarvisOutputMode;
   ibAssistantEnabled: boolean;
   jarvisEnabled: boolean;

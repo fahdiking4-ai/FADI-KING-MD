@@ -73,7 +73,7 @@ import {
   DEFAULT_JARVIS_FEMALE_VOICE_ID,
   getJarvisStatusSummary,
 } from './utils/jarvisService.ts';
-import { verifyElevenLabsVoiceId } from './utils/voiceChanger.ts';
+import { FEMALE_VOICE_PRESETS, verifyElevenLabsVoiceId } from './utils/voiceChanger.ts';
 
 // Global process crash protection so a single async error never kills the bot
 process.on('uncaughtException', (err) => {
@@ -519,6 +519,13 @@ async function startServer(): Promise<void> {
       elevenLabsVoiceId: summary.voiceId || DEFAULT_JARVIS_FEMALE_VOICE_ID,
       voiceIdSource: summary.voiceIdSource,
       voiceDiagnostic: summary.voiceDiagnostic,
+      savedVoiceIds: vipStore.listSavedVoiceIds(),
+      presetVoices: FEMALE_VOICE_PRESETS.map((p) => ({
+        id: p.elevenLabsId,
+        presetKey: p.id,
+        label: p.label,
+        description: p.description,
+      })),
       jarvisOutputMode: cfg.jarvisOutputMode || 'both',
       ibAssistantEnabled: Boolean(cfg.ibAssistantEnabled),
       jarvisEnabled: Boolean(cfg.jarvisEnabled),
@@ -697,6 +704,15 @@ async function startServer(): Promise<void> {
       typeof body.elevenLabsApiKey === 'string' ? stripKeyQuotes(body.elevenLabsApiKey) : '';
     const rawVoiceId =
       typeof body.elevenLabsVoiceId === 'string' ? stripKeyQuotes(body.elevenLabsVoiceId) : '';
+    const rawVoiceLabel =
+      typeof body.voiceLabel === 'string' ? body.voiceLabel.trim().slice(0, 48) : '';
+    const rawAddVoiceId =
+      typeof body.addVoiceId === 'string' ? stripKeyQuotes(body.addVoiceId) : '';
+    const rawAddVoiceLabel =
+      typeof body.addVoiceLabel === 'string' ? body.addVoiceLabel.trim().slice(0, 48) : '';
+    const activateAddedVoice = body.activateAddedVoice !== false;
+    const rawRemoveVoiceId =
+      typeof body.removeVoiceId === 'string' ? stripKeyQuotes(body.removeVoiceId) : '';
 
     if (!clearGemini && rawGemini) {
       if (rawGemini.length < 12 || /\s/.test(rawGemini)) {
@@ -723,11 +739,23 @@ async function startServer(): Promise<void> {
         });
       }
     }
+    if (rawAddVoiceId && !/^[A-Za-z0-9_-]{10,60}$/.test(rawAddVoiceId)) {
+      return res.status(400).json({
+        ok: false,
+        error:
+          'New Voice ID must be 10–60 alphanumeric, hyphen, or underscore characters.',
+      });
+    }
 
     const keyPatch: {
       geminiApiKey?: string | null;
       elevenLabsApiKey?: string | null;
       elevenLabsVoiceId?: string | null;
+      voiceLabel?: string;
+      addVoiceId?: string;
+      addVoiceLabel?: string;
+      activateAddedVoice?: boolean;
+      removeVoiceId?: string;
     } = {};
 
     if (clearGemini) {
@@ -746,6 +774,21 @@ async function startServer(): Promise<void> {
       keyPatch.elevenLabsVoiceId = null;
     } else if (rawVoiceId) {
       keyPatch.elevenLabsVoiceId = rawVoiceId;
+      if (rawVoiceLabel) {
+        keyPatch.voiceLabel = rawVoiceLabel;
+      }
+    }
+
+    if (rawAddVoiceId) {
+      keyPatch.addVoiceId = rawAddVoiceId;
+      if (rawAddVoiceLabel) {
+        keyPatch.addVoiceLabel = rawAddVoiceLabel;
+      }
+      keyPatch.activateAddedVoice = activateAddedVoice;
+    }
+
+    if (rawRemoveVoiceId) {
+      keyPatch.removeVoiceId = rawRemoveVoiceId;
     }
 
     let keyPersistence: {
@@ -754,12 +797,14 @@ async function startServer(): Promise<void> {
       mongoConfigured: boolean;
       error?: string;
     } | null = null;
+    let savedRuntimeKeys = vipStore.getRuntimeApiKeys();
 
     if (Object.keys(keyPatch).length > 0) {
       const savedKeys = await vipStore.setRuntimeApiKeysAndPersist(keyPatch);
+      savedRuntimeKeys = savedKeys.keys;
       keyPersistence = savedKeys.persistence;
     } else {
-      vipStore.reloadRuntimeApiKeysFromDb();
+      savedRuntimeKeys = vipStore.reloadRuntimeApiKeysFromDb();
     }
 
     const cfgPatch: Partial<ReturnType<typeof loadConfig>> = {};
@@ -814,9 +859,15 @@ async function startServer(): Promise<void> {
     if (keyPatch.elevenLabsApiKey && typeof keyPatch.elevenLabsApiKey === 'string') {
       railwayVars.ELEVENLABS_API_KEY = keyPatch.elevenLabsApiKey;
     }
-    if (keyPatch.elevenLabsVoiceId && typeof keyPatch.elevenLabsVoiceId === 'string') {
-      railwayVars.ELEVENLABS_VOICE_ID = keyPatch.elevenLabsVoiceId;
-      railwayVars.ELEVENLABS_FEMALE_VOICE_ID = keyPatch.elevenLabsVoiceId;
+    const effectiveLiveVoiceId = savedRuntimeKeys.elevenLabsVoiceId;
+    if (
+      effectiveLiveVoiceId &&
+      (keyPatch.elevenLabsVoiceId !== undefined ||
+        (keyPatch.addVoiceId !== undefined && activateAddedVoice) ||
+        keyPatch.removeVoiceId !== undefined)
+    ) {
+      railwayVars.ELEVENLABS_VOICE_ID = effectiveLiveVoiceId;
+      railwayVars.ELEVENLABS_FEMALE_VOICE_ID = effectiveLiveVoiceId;
     }
     if (cfgPatch.jarvisOutputMode !== undefined) {
       railwayVars.JARVIS_OUTPUT_MODE = updatedConfig.jarvisOutputMode;
@@ -835,6 +886,8 @@ async function startServer(): Promise<void> {
 
     if (
       keyPatch.elevenLabsVoiceId !== undefined ||
+      (keyPatch.addVoiceId !== undefined && activateAddedVoice) ||
+      keyPatch.removeVoiceId !== undefined ||
       keyPatch.elevenLabsApiKey !== undefined
     ) {
       await verifyElevenLabsVoiceId().catch(() => undefined);
