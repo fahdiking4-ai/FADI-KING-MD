@@ -1392,8 +1392,9 @@ export const ownerCommands: BotCommand[] = [
             `*Built-in Presets:*`,
             ...presetLines,
             '',
-            `*How to Add or Change Live:*`,
+            `*How to Add, Edit, or Change Live:*`,
             `• Add / Switch ID: \`${ctx.prefix}jarvis voice <VOICE_ID> [Name]\``,
+            `• Edit existing ID: \`${ctx.prefix}jarvis edit <old|#> <NEW_ID> [Name]\``,
             `• Switch by # or preset: \`${ctx.prefix}jarvis voice 1\` / \`${ctx.prefix}jarvis voice urdu\``,
             `• Delete saved ID: \`${ctx.prefix}jarvis voice del <ID|number>\``,
           ].join('\n');
@@ -1452,7 +1453,7 @@ export const ownerCommands: BotCommand[] = [
         }
 
         if (!isValidElevenLabsVoiceId(resolvedVoiceId)) {
-          const msg = `❌ Invalid ElevenLabs Voice ID \`${cleanTarget}\`.\nElevenLabs Voice IDs 10–60 alphanumeric characters ki hoti hain (e.g. \`t65y7fZZv3UrpG7b4PUD\`).`;
+          const msg = `❌ Invalid ElevenLabs Voice ID \`${cleanTarget}\`.\nElevenLabs Voice IDs 10–60 alphanumeric characters ki hoti hain (e.g. \`hO2yZ8lxM3axUxL8OeKX\`).`;
           await ctx.reply(msg);
           return msg;
         }
@@ -1486,6 +1487,51 @@ export const ownerCommands: BotCommand[] = [
         return msg;
       };
 
+      // Edit existing Voice ID live: ".jarvis edit <old|#> <new_id> [Name]"
+      if (arg === 'edit' || arg === 'editvoice') {
+        const oldTarget = (ctx.args[1] || '').trim().replace(/^['"]|['"]$/g, '');
+        const newTarget = (ctx.args[2] || '').trim().replace(/^['"]|['"]$/g, '');
+        const newLabel = ctx.args.slice(3).join(' ').trim();
+        const saved = vipStore.listSavedVoiceIds();
+        const resolvedOldId = /^\d+$/.test(oldTarget)
+          ? saved[Number(oldTarget) - 1]?.id || ''
+          : oldTarget;
+
+        if (!resolvedOldId || !isValidElevenLabsVoiceId(newTarget)) {
+          const msg = `Usage: \`${ctx.prefix}jarvis edit <old_ID|number> <NEW_VOICE_ID> [Name]\`\nExample: \`${ctx.prefix}jarvis edit 1 hO2yZ8lxM3axUxL8OeKX Urdu Female\``;
+          await ctx.reply(msg);
+          return msg;
+        }
+
+        const savedRes = await vipStore.setRuntimeApiKeysAndPersist({
+          editVoiceOldId: resolvedOldId,
+          editVoiceNewId: newTarget,
+          ...(newLabel ? { editVoiceLabel: newLabel } : {}),
+          activateEditedVoice: true,
+        });
+        const diagnostic = await verifyElevenLabsVoiceId(newTarget).catch(() => null);
+        const persistLabel = savedRes.persistence.persistedToMongo
+          ? 'MongoDB + Live Memory'
+          : 'Database + Live Memory';
+        const diagLine = diagnostic
+          ? diagnostic.status === 'ok'
+            ? `• Verification: ✅ Live & Verified (${diagnostic.voiceName || newTarget})`
+            : diagnostic.status === 'missing_key'
+              ? `• Verification: ⚠️ Saved live, lekin ELEVENLABS_API_KEY abhi set nahi hai`
+              : `• Verification Notice: ⚠️ ${diagnostic.message}`
+          : '';
+        const msg = [
+          `✏️ *Voice ID Edited & Activated Live!*`,
+          `• Old ID: \`${resolvedOldId}\``,
+          `• New Active Voice ID: \`${newTarget}\``,
+          ...(newLabel ? [`• Label: *${newLabel}*`] : []),
+          `• Saved To: *${persistLabel}* (No restart needed)`,
+          ...(diagLine ? [diagLine] : []),
+        ].join('\n');
+        await ctx.reply(msg);
+        return msg;
+      }
+
       // Voice ID add/change/list inside .jarvis
       if (
         arg === 'setvoice' ||
@@ -1506,10 +1552,10 @@ export const ownerCommands: BotCommand[] = [
         return applyVoiceIdLive(rawArg1, ctx.args.slice(2));
       }
 
-      // If user directly pasted a 15-60 char ElevenLabs Voice ID after .jarvis (e.g. ".jarvis t65y7fZZv3UrpG7b4PUD")
+      // If user directly pasted a 15-60 char ElevenLabs Voice ID after .jarvis (e.g. ".jarvis hO2yZ8lxM3axUxL8OeKX")
       if (
         rawArg0 &&
-        !/^(on|off|text|text_only|voice|voice_only|both|mode|status|help|voices)$/i.test(rawArg0) &&
+        !/^(on|off|text|text_only|voice|voice_only|both|mode|status|help|voices|edit|editvoice)$/i.test(rawArg0) &&
         /^[A-Za-z0-9_-]{15,60}$/.test(rawArg0)
       ) {
         return applyVoiceIdLive(rawArg0, ctx.args.slice(1));

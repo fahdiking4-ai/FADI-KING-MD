@@ -82,6 +82,7 @@ let mongoReady = false;
 let mongoLastError: string | null = null;
 let mongoReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let mongoConnectInFlight: Promise<ReturnType<MongoClient['db']> | null> | null = null;
+let lastMongoConnectFailureAt = 0;
 let dbInitialized = false;
 
 const hydrationHooks: Array<() => void> = [];
@@ -473,6 +474,7 @@ async function tryConnectAndHydrateMongo(
     mongoCollection = null;
     mongoReady = false;
     mongoLastError = formatMongoConnectError(err);
+    lastMongoConnectFailureAt = Date.now();
     if (!options?.silentOnFailure) {
       logger.warn(
         'database',
@@ -485,10 +487,18 @@ async function tryConnectAndHydrateMongo(
 
 export async function ensureMongoConnection(options?: {
   silentOnFailure?: boolean;
+  quickSkipIfRecentlyFailed?: boolean;
 }): Promise<ReturnType<MongoClient['db']> | null> {
   if (mongoDb && mongoReady) return mongoDb;
   const mongoUri = resolveMongoUri();
   if (!mongoUri) return null;
+  if (
+    options?.quickSkipIfRecentlyFailed &&
+    lastMongoConnectFailureAt > 0 &&
+    Date.now() - lastMongoConnectFailureAt < 15_000
+  ) {
+    return null;
+  }
   if (mongoConnectInFlight) return mongoConnectInFlight;
 
   mongoConnectInFlight = (async () => {
@@ -843,7 +853,10 @@ export async function fetchStoreKeyFromRemote<T>(key: string): Promise<{
   if (mongoUri) {
     try {
       if (!mongoCollection || !mongoReady) {
-        await ensureMongoConnection({ silentOnFailure: true });
+        await ensureMongoConnection({
+          silentOnFailure: true,
+          quickSkipIfRecentlyFailed: true,
+        });
       }
       if (mongoCollection && mongoReady) {
         const doc = await mongoCollection.findOne(

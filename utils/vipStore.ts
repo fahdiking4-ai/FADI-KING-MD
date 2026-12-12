@@ -166,10 +166,10 @@ export interface SavedVoiceIdEntry {
   addedAt: string;
 }
 
-export const DEFAULT_SINGLE_ELEVENLABS_VOICE_ID = 't65y7fZZv3UrpG7b4PUD';
+export const DEFAULT_SINGLE_ELEVENLABS_VOICE_ID = 'hO2yZ8lxM3axUxL8OeKX';
 export const DEPRECATED_LEGACY_VOICE_IDS = new Set([
   'JGFeNeKX2sDSABCaHyv9',
-  'hO2yZ8lxM3axUxL8OeKX',
+  'zmh5xhBvMzqR4ZlXgcgL',
 ]);
 
 export interface RuntimeApiKeysConfig {
@@ -179,6 +179,7 @@ export interface RuntimeApiKeysConfig {
   savedVoiceIds?: SavedVoiceIdEntry[];
   migratedToHo2Voice?: boolean;
   migratedToT65Voice?: boolean;
+  restoredHo2DefaultVoice?: boolean;
   updatedAt?: string;
 }
 
@@ -1456,13 +1457,15 @@ export const vipStore = {
         typeof stored?.elevenLabsVoiceId === 'string' && stored.elevenLabsVoiceId.trim()
           ? stored.elevenLabsVoiceId.trim()
           : undefined;
-      const shouldMigrateLegacyVoice =
+      const shouldRestoreHo2Default =
         Boolean(stored) &&
-        !stored?.migratedToT65Voice &&
+        !stored?.restoredHo2DefaultVoice &&
+        rawVoiceId === 't65y7fZZv3UrpG7b4PUD';
+      const shouldMigrateAncientVoice =
+        Boolean(stored) &&
         Boolean(rawVoiceId && DEPRECATED_LEGACY_VOICE_IDS.has(rawVoiceId));
-      const resolvedVoiceId = shouldMigrateLegacyVoice
-        ? DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
-        : rawVoiceId && DEPRECATED_LEGACY_VOICE_IDS.has(rawVoiceId)
+      const resolvedVoiceId =
+        shouldRestoreHo2Default || shouldMigrateAncientVoice
           ? DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
           : rawVoiceId;
 
@@ -1478,12 +1481,17 @@ export const vipStore = {
           }
           if (!/^[A-Za-z0-9_-]{10,60}$/.test(cleanId) || seenSaved.has(cleanId)) continue;
           seenSaved.add(cleanId);
+          let label =
+            typeof item?.label === 'string' && item.label.trim()
+              ? item.label.trim().slice(0, 48)
+              : `Voice ${normalizedSaved.length + 1}`;
+          if (cleanId !== DEFAULT_SINGLE_ELEVENLABS_VOICE_ID && label === 'Default Urdu Female Voice') {
+            label = 'Saved Voice';
+            removedDeprecatedSaved = true;
+          }
           normalizedSaved.push({
             id: cleanId,
-            label:
-              typeof item?.label === 'string' && item.label.trim()
-                ? item.label.trim().slice(0, 48)
-                : `Voice ${normalizedSaved.length + 1}`,
+            label,
             addedAt: typeof item?.addedAt === 'string' ? item.addedAt : new Date().toISOString(),
           });
         }
@@ -1511,10 +1519,10 @@ export const vipStore = {
             : undefined,
         elevenLabsVoiceId: resolvedVoiceId,
         savedVoiceIds: normalizedSaved,
-        migratedToT65Voice: stored?.migratedToT65Voice || shouldMigrateLegacyVoice ? true : undefined,
+        restoredHo2DefaultVoice: stored?.restoredHo2DefaultVoice || shouldRestoreHo2Default ? true : undefined,
         updatedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : undefined,
       };
-      if (stored && (shouldMigrateLegacyVoice || removedDeprecatedSaved)) {
+      if (stored && (shouldRestoreHo2Default || shouldMigrateAncientVoice || removedDeprecatedSaved)) {
         dbSetSync('api_keys', runtimeApiKeysCache);
       }
       syncRuntimeApiKeysToProcessEnv(runtimeApiKeysCache);
@@ -1559,6 +1567,14 @@ export const vipStore = {
             : 'Active Custom Voice'),
         matched?.addedAt
       );
+    } else {
+      const envVoice = resolveNonDeprecatedEnvVoiceId() || DEFAULT_SINGLE_ELEVENLABS_VOICE_ID;
+      pushEntry(
+        envVoice,
+        envVoice === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
+          ? 'Default Urdu Female Voice'
+          : 'Environment Voice ID'
+      );
     }
 
     for (const item of keys.savedVoiceIds || []) {
@@ -1577,6 +1593,10 @@ export const vipStore = {
     addVoiceId?: string;
     addVoiceLabel?: string;
     activateAddedVoice?: boolean;
+    editVoiceOldId?: string;
+    editVoiceNewId?: string;
+    editVoiceLabel?: string;
+    activateEditedVoice?: boolean;
     removeVoiceId?: string;
   }): RuntimeApiKeysConfig {
     const current = this.getRuntimeApiKeys();
@@ -1612,7 +1632,7 @@ export const vipStore = {
     const next: RuntimeApiKeysConfig = {
       ...current,
       savedVoiceIds: currentSaved,
-      migratedToT65Voice: true,
+      restoredHo2DefaultVoice: true,
       updatedAt: nowIso,
     };
     if (patch.elevenLabsApiKey !== undefined) {
@@ -1646,6 +1666,42 @@ export const vipStore = {
         upsertVoiceEntry(cleanAdd, patch.addVoiceLabel);
         if (patch.activateAddedVoice !== false) {
           next.elevenLabsVoiceId = cleanAdd;
+        }
+      }
+    }
+    if (patch.editVoiceNewId !== undefined) {
+      const cleanOld = String(patch.editVoiceOldId || '').trim().replace(/^['"]|['"]$/g, '');
+      const cleanNew = String(patch.editVoiceNewId || '').trim().replace(/^['"]|['"]$/g, '');
+      const cleanLabel = typeof patch.editVoiceLabel === 'string' ? patch.editVoiceLabel.trim().slice(0, 48) : '';
+      if (/^[A-Za-z0-9_-]{10,60}$/.test(cleanNew)) {
+        const oldIdx = cleanOld ? currentSaved.findIndex((item) => item.id === cleanOld) : -1;
+        const dupIdx = currentSaved.findIndex((item) => item.id === cleanNew);
+        if (oldIdx >= 0) {
+          const prevLabel = currentSaved[oldIdx].label;
+          const prevAddedAt = currentSaved[oldIdx].addedAt;
+          if (dupIdx >= 0 && dupIdx !== oldIdx) {
+            currentSaved.splice(dupIdx, 1);
+          }
+          const refreshedOldIdx = currentSaved.findIndex((item) => item.id === cleanOld);
+          if (refreshedOldIdx >= 0) {
+            currentSaved[refreshedOldIdx] = {
+              id: cleanNew,
+              label:
+                cleanLabel ||
+                (cleanNew === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID && prevLabel === 'Active Custom Voice'
+                  ? 'Default Urdu Female Voice'
+                  : prevLabel),
+              addedAt: prevAddedAt || nowIso,
+            };
+          } else {
+            upsertVoiceEntry(cleanNew, cleanLabel || prevLabel);
+          }
+        } else {
+          upsertVoiceEntry(cleanNew, cleanLabel);
+        }
+
+        if (patch.activateEditedVoice !== false || (cleanOld && next.elevenLabsVoiceId === cleanOld)) {
+          next.elevenLabsVoiceId = cleanNew;
         }
       }
     }
@@ -1704,6 +1760,10 @@ export const vipStore = {
     addVoiceId?: string;
     addVoiceLabel?: string;
     activateAddedVoice?: boolean;
+    editVoiceOldId?: string;
+    editVoiceNewId?: string;
+    editVoiceLabel?: string;
+    activateEditedVoice?: boolean;
     removeVoiceId?: string;
   }): Promise<{
     keys: RuntimeApiKeysConfig;

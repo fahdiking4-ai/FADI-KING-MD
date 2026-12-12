@@ -715,6 +715,13 @@ async function startServer(): Promise<void> {
     const activateAddedVoice = body.activateAddedVoice !== false;
     const rawRemoveVoiceId =
       typeof body.removeVoiceId === 'string' ? stripKeyQuotes(body.removeVoiceId) : '';
+    const rawEditVoiceOldId =
+      typeof body.editVoiceOldId === 'string' ? stripKeyQuotes(body.editVoiceOldId) : '';
+    const rawEditVoiceNewId =
+      typeof body.editVoiceNewId === 'string' ? stripKeyQuotes(body.editVoiceNewId) : '';
+    const rawEditVoiceLabel =
+      typeof body.editVoiceLabel === 'string' ? body.editVoiceLabel.trim().slice(0, 48) : '';
+    const activateEditedVoice = body.activateEditedVoice !== false;
 
     if (!clearGemini && rawGemini) {
       if (rawGemini.length < 12 || /\s/.test(rawGemini)) {
@@ -748,6 +755,13 @@ async function startServer(): Promise<void> {
           'New Voice ID must be 10–60 alphanumeric, hyphen, or underscore characters.',
       });
     }
+    if (rawEditVoiceNewId && !/^[A-Za-z0-9_-]{10,60}$/.test(rawEditVoiceNewId)) {
+      return res.status(400).json({
+        ok: false,
+        error:
+          'Edited Voice ID must be 10–60 alphanumeric, hyphen, or underscore characters.',
+      });
+    }
 
     const keyPatch: {
       geminiApiKey?: string | null;
@@ -757,6 +771,10 @@ async function startServer(): Promise<void> {
       addVoiceId?: string;
       addVoiceLabel?: string;
       activateAddedVoice?: boolean;
+      editVoiceOldId?: string;
+      editVoiceNewId?: string;
+      editVoiceLabel?: string;
+      activateEditedVoice?: boolean;
       removeVoiceId?: string;
     } = {};
 
@@ -787,6 +805,17 @@ async function startServer(): Promise<void> {
         keyPatch.addVoiceLabel = rawAddVoiceLabel;
       }
       keyPatch.activateAddedVoice = activateAddedVoice;
+    }
+
+    if (rawEditVoiceNewId) {
+      if (rawEditVoiceOldId) {
+        keyPatch.editVoiceOldId = rawEditVoiceOldId;
+      }
+      keyPatch.editVoiceNewId = rawEditVoiceNewId;
+      if (rawEditVoiceLabel) {
+        keyPatch.editVoiceLabel = rawEditVoiceLabel;
+      }
+      keyPatch.activateEditedVoice = activateEditedVoice;
     }
 
     if (rawRemoveVoiceId) {
@@ -866,6 +895,7 @@ async function startServer(): Promise<void> {
       effectiveLiveVoiceId &&
       (keyPatch.elevenLabsVoiceId !== undefined ||
         (keyPatch.addVoiceId !== undefined && activateAddedVoice) ||
+        (keyPatch.editVoiceNewId !== undefined && activateEditedVoice) ||
         keyPatch.removeVoiceId !== undefined)
     ) {
       railwayVars.ELEVENLABS_VOICE_ID = effectiveLiveVoiceId;
@@ -889,6 +919,7 @@ async function startServer(): Promise<void> {
     if (
       keyPatch.elevenLabsVoiceId !== undefined ||
       (keyPatch.addVoiceId !== undefined && activateAddedVoice) ||
+      (keyPatch.editVoiceNewId !== undefined && activateEditedVoice) ||
       keyPatch.removeVoiceId !== undefined ||
       keyPatch.elevenLabsApiKey !== undefined
     ) {

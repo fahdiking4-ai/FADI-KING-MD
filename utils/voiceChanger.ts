@@ -41,7 +41,7 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'aria',
     label: 'Fadi King Urdu Female Voice (Default)',
-    description: 'Configured natural female voice (t65y7fZZv3UrpG7b4PUD)',
+    description: 'Configured natural female voice (hO2yZ8lxM3axUxL8OeKX)',
     elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Kore',
     geminiStyle:
@@ -50,7 +50,7 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'rachel',
     label: 'Clear Studio Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
     elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Kore',
     geminiStyle:
@@ -59,7 +59,7 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'bella',
     label: 'Soft Expressive Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
     elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Zephyr',
     geminiStyle:
@@ -68,7 +68,7 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'urdu',
     label: 'Pakistani Urdu / English Female (Primary Voice ID)',
-    description: 'Natural expressive fluency in Urdu, Roman Urdu & English (t65y7fZZv3UrpG7b4PUD)',
+    description: 'Natural expressive fluency in Urdu, Roman Urdu & English (hO2yZ8lxM3axUxL8OeKX)',
     elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Kore',
     geminiStyle:
@@ -77,7 +77,7 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'soft',
     label: 'Calm Soft-Spoken Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
     elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Zephyr',
     geminiStyle:
@@ -86,7 +86,7 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'sweet',
     label: 'Bright Cheerful Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
     elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Zephyr',
     geminiStyle:
@@ -95,7 +95,7 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'laura',
     label: 'Expressive Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
     elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Zephyr',
     geminiStyle:
