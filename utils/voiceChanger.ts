@@ -35,68 +35,69 @@ export interface FemaleVoicePreset {
   geminiStyle: string;
 }
 
+const DEFAULT_PREMADE_ELEVENLABS_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL';
 export const DEFAULT_ELEVENLABS_VOICE_ID = DEFAULT_SINGLE_ELEVENLABS_VOICE_ID;
 
 export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'aria',
-    label: 'Fadi King Urdu Female Voice (Default)',
-    description: 'Configured natural female voice (hO2yZ8lxM3axUxL8OeKX)',
-    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
+    label: 'Aria / Sarah (Natural Warm Female)',
+    description: 'Realistic warm expressive young woman voice',
+    elevenLabsId: 'EXAVITQu4vr4xnSDxMaL',
     geminiVoice: 'Kore',
     geminiStyle:
       'Warm, expressive, realistic young adult woman speaking naturally with subtle breath pauses, authentic conversational rhythm, and clear articulation',
   },
   {
     id: 'rachel',
-    label: 'Clear Studio Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
-    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
+    label: 'Alice (Clear Studio Female)',
+    description: 'Smooth clear realistic female voice',
+    elevenLabsId: 'Xb7hH8MSUJpSbSDYk0k2',
     geminiVoice: 'Kore',
     geminiStyle:
       'Clear, composed, realistic adult woman speaking smoothly and confidently with natural everyday cadence',
   },
   {
     id: 'bella',
-    label: 'Soft Expressive Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
-    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
+    label: 'Bella (Soft Expressive Female)',
+    description: 'Soft affectionate warm female timbre',
+    elevenLabsId: 'hpp4J3VqNfWAUOO0d1Us',
     geminiVoice: 'Zephyr',
     geminiStyle:
       'Soft, warm, affectionate young woman speaking gently with relaxed conversational pacing and natural emotional expression',
   },
   {
     id: 'urdu',
-    label: 'Pakistani Urdu / English Female (Primary Voice ID)',
-    description: 'Natural expressive fluency in Urdu, Roman Urdu & English (hO2yZ8lxM3axUxL8OeKX)',
-    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
+    label: 'Hira / Lily (Pakistani Female / Urdu & English)',
+    description: 'Natural expressive fluency in Urdu, Roman Urdu & English',
+    elevenLabsId: 'pFZP5JQG7iQjIQuC4Bku',
     geminiVoice: 'Kore',
     geminiStyle:
       'Warm, natural, expressive young Pakistani woman speaking Urdu, Roman Urdu, and English fluently with authentic Pakistani pronunciation and conversational cadence',
   },
   {
     id: 'soft',
-    label: 'Calm Soft-Spoken Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
-    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
+    label: 'Matilda (Calm Soft-Spoken Female)',
+    description: 'Calm, soothing, gentle female voice',
+    elevenLabsId: 'XrExE9yKIg1WjnnlVkGX',
     geminiVoice: 'Zephyr',
     geminiStyle:
       'Calm, soothing, soft-spoken woman with gentle intonation and relaxed unhurried rhythm',
   },
   {
     id: 'sweet',
-    label: 'Bright Cheerful Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
-    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
+    label: 'Jessica (Bright Cheerful Female)',
+    description: 'Lively bright conversational female voice',
+    elevenLabsId: 'cgSgspJ2msm6clMCkdW9',
     geminiVoice: 'Zephyr',
     geminiStyle:
       'Cheerful, bright, lively young woman speaking warmly with friendly energy and natural conversational flow',
   },
   {
     id: 'laura',
-    label: 'Expressive Female (Primary Voice ID)',
-    description: 'Uses configured primary Voice ID (hO2yZ8lxM3axUxL8OeKX)',
-    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
+    label: 'Laura (Expressive Sassy Female)',
+    description: 'Young expressive lively female voice',
+    elevenLabsId: 'FGY2WhTYpPnrIDTdsKH5',
     geminiVoice: 'Zephyr',
     geminiStyle:
       'Lively, confident young adult woman speaking naturally with expressive social media style warmth',
@@ -684,12 +685,57 @@ async function convertViaElevenLabsSts(
     throw new Error('ELEVENLABS_API_KEY is not configured.');
   }
 
-  const usedVoiceId = voiceId;
+  let usedVoiceId = voiceId;
+  let fallbackReason: string | undefined;
   const res = await requestElevenLabsSts(mp3Buffer, voiceId, apiKey);
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     const classified = classifyElevenLabsHttpError(res.status, errText, voiceId);
+    if (
+      (res.status === 402 || res.status === 404) &&
+      voiceId !== DEFAULT_PREMADE_ELEVENLABS_VOICE_ID
+    ) {
+      logger.warn('voicechg', classified.message);
+      fallbackReason = classified.message;
+      usedVoiceId = DEFAULT_PREMADE_ELEVENLABS_VOICE_ID;
+      const fallbackRes = await requestElevenLabsSts(
+        mp3Buffer,
+        DEFAULT_PREMADE_ELEVENLABS_VOICE_ID,
+        apiKey
+      );
+      if (!fallbackRes.ok) {
+        const fbErr = await fallbackRes.text().catch(() => '');
+        recordVoiceDiagnostic({
+          status: classified.status,
+          requestedVoiceId: voiceId,
+          actualVoiceId: usedVoiceId,
+          actualProvider: null,
+          fallbackTriggered: true,
+          httpStatus: res.status,
+          message: classified.message,
+        });
+        throw new Error(
+          `ElevenLabs STS error (HTTP ${fallbackRes.status}): ${fbErr.slice(0, 220) || fallbackRes.statusText}`
+        );
+      }
+      const arr = await fallbackRes.arrayBuffer();
+      const out = Buffer.from(arr);
+      if (out.length === 0) {
+        throw new Error('ElevenLabs STS returned an empty audio stream.');
+      }
+      recordVoiceDiagnostic({
+        status: classified.status,
+        requestedVoiceId: voiceId,
+        actualVoiceId: usedVoiceId,
+        actualProvider: 'elevenlabs',
+        fallbackTriggered: true,
+        httpStatus: res.status,
+        message: classified.message,
+      });
+      return { audioBuffer: out, ext: 'mp3', usedVoiceId, fallbackReason };
+    }
+
     recordVoiceDiagnostic({
       status: classified.status,
       requestedVoiceId: voiceId,

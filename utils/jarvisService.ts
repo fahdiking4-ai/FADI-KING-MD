@@ -26,6 +26,7 @@ import {
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 
 export const DEFAULT_JARVIS_FEMALE_VOICE_ID = DEFAULT_ELEVENLABS_VOICE_ID; // Active ElevenLabs Voice ID (hO2yZ8lxM3axUxL8OeKX)
+export const PREMADE_FEMALE_FALLBACK_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL'; // Premade female fallback if account plan blocks library voices
 
 export const FADI_KING_PROMO_TEXT = [
   'یہ سروس فادی کنگ کی طرف سے پیش کی گئی تھی۔ اگر آپ کو مزید ایسی پرو ایپس یا ٹولز چاہیے تو فادی کنگ کا آفیشل سٹور وزٹ کریں: https://fadi-king-store11.vercel.app/',
@@ -418,7 +419,7 @@ export async function synthesizeJarvisFemaleVoice(
 
   if (elevenKey) {
     try {
-      const res = await callElevenLabsTtsApi(speechText, preferredVoiceId, elevenKey);
+      let res = await callElevenLabsTtsApi(speechText, preferredVoiceId, elevenKey);
 
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
@@ -427,6 +428,15 @@ export async function synthesizeJarvisFemaleVoice(
         elevenStatus = classified.status;
         elevenHttpStatus = res.status;
         logger.warn('assistant', classified.message);
+
+        if (
+          (res.status === 402 || res.status === 404) &&
+          preferredVoiceId !== PREMADE_FEMALE_FALLBACK_VOICE_ID
+        ) {
+          fallbackTriggered = true;
+          usedVoiceId = PREMADE_FEMALE_FALLBACK_VOICE_ID;
+          res = await callElevenLabsTtsApi(speechText, PREMADE_FEMALE_FALLBACK_VOICE_ID, elevenKey);
+        }
       }
 
       if (res.ok) {
@@ -437,15 +447,23 @@ export async function synthesizeJarvisFemaleVoice(
           audioExt = 'mp3';
           usedProvider = 'elevenlabs';
           recordVoiceDiagnostic({
-            status: 'ok',
+            status: fallbackTriggered && elevenStatus ? elevenStatus : 'ok',
             requestedVoiceId: preferredVoiceId,
             actualVoiceId: usedVoiceId,
             actualProvider: 'elevenlabs',
-            fallbackTriggered: false,
-            httpStatus: 200,
-            message: `Voice ID ${usedVoiceId} synthesized audio cleanly via ElevenLabs.`,
+            fallbackTriggered,
+            httpStatus: fallbackTriggered ? elevenHttpStatus : 200,
+            message: fallbackTriggered
+              ? elevenErrorMessage
+              : `Voice ID ${usedVoiceId} synthesized audio cleanly via ElevenLabs.`,
           });
         }
+      } else if (fallbackTriggered) {
+        const fbErr = await res.text().catch(() => '');
+        logger.warn(
+          'assistant',
+          `ElevenLabs premade fallback (${usedVoiceId}) returned HTTP ${res.status}: ${fbErr.slice(0, 180) || res.statusText}`
+        );
       }
     } catch (elErr) {
       elevenErrorMessage = `ElevenLabs TTS request failed: ${(elErr as Error).message}`;
