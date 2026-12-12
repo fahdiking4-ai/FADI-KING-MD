@@ -601,8 +601,9 @@ async function startServer(): Promise<void> {
     }
   };
 
-  app.get('/api/bot/status', requireAdmin, (_req, res) => {
+  app.get('/api/bot/status', requireAdmin, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    await vipStore.refreshRuntimeApiKeysLive();
     const cfg = loadConfig();
     const snapshot = getBotSnapshot();
     const combined = vipStore.getCombinedActiveUsers(snapshot);
@@ -683,8 +684,9 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.get('/api/admin/ai-settings', requireAdmin, (_req, res) => {
+  app.get('/api/admin/ai-settings', requireAdmin, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    await vipStore.refreshRuntimeApiKeysLive();
     return res.json({
       ok: true,
       aiSettings: buildAdminAiSettingsPayload(),
@@ -804,7 +806,7 @@ async function startServer(): Promise<void> {
       savedRuntimeKeys = savedKeys.keys;
       keyPersistence = savedKeys.persistence;
     } else {
-      savedRuntimeKeys = vipStore.reloadRuntimeApiKeysFromDb();
+      savedRuntimeKeys = await vipStore.refreshRuntimeApiKeysLive();
     }
 
     const cfgPatch: Partial<ReturnType<typeof loadConfig>> = {};
@@ -923,6 +925,7 @@ async function startServer(): Promise<void> {
         error: 'ELEVENLABS_VOICE_ID must be 10–60 alphanumeric, hyphen, or underscore characters.',
       });
     }
+    await vipStore.refreshRuntimeApiKeysLive();
     const diagnostic = await verifyElevenLabsVoiceId(requestedVoiceId || undefined);
     const aiSettings = buildAdminAiSettingsPayload();
     return res.json({

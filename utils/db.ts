@@ -829,6 +829,76 @@ export async function refreshStoreKeysFromRemote(keys?: string[]): Promise<{
   return { synced: false, count: 0, engine: 'sqlite' };
 }
 
+export async function fetchStoreKeyFromRemote<T>(key: string): Promise<{
+  found: boolean;
+  value: T | null;
+  source: 'mongodb' | 'postgres' | 'sqlite';
+}> {
+  const cleanKey = String(key || '').trim();
+  if (!cleanKey) {
+    return { found: false, value: null, source: 'sqlite' };
+  }
+
+  const mongoUri = resolveMongoUri();
+  if (mongoUri) {
+    try {
+      if (!mongoCollection || !mongoReady) {
+        await ensureMongoConnection({ silentOnFailure: true });
+      }
+      if (mongoCollection && mongoReady) {
+        const doc = await mongoCollection.findOne(
+          { store_key: cleanKey },
+          { projection: { _id: 0, payload: 1 }, maxTimeMS: 3000 }
+        );
+        if (doc && doc.payload !== undefined) {
+          try {
+            const db = getSqliteDb();
+            db.prepare(
+              `INSERT INTO fkmd_store (store_key, payload, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(store_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`
+            ).run(cleanKey, JSON.stringify(doc.payload), new Date().toISOString());
+          } catch {
+            // Ignore SQLite cache write error
+          }
+          return { found: true, value: doc.payload as T, source: 'mongodb' };
+        }
+        return { found: false, value: null, source: 'mongodb' };
+      }
+    } catch (err) {
+      logger.warn('database', `Live MongoDB read failed for "${cleanKey}": ${(err as Error).message}`);
+    }
+  }
+
+  if (pgPool && pgReady) {
+    try {
+      const res = await pgPool.query<{ payload: unknown }>(
+        'SELECT payload FROM fkmd_store WHERE store_key = $1 LIMIT 1',
+        [cleanKey]
+      );
+      if (res.rows[0] && res.rows[0].payload !== undefined) {
+        try {
+          const db = getSqliteDb();
+          db.prepare(
+            `INSERT INTO fkmd_store (store_key, payload, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(store_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`
+          ).run(cleanKey, JSON.stringify(res.rows[0].payload), new Date().toISOString());
+        } catch {
+          // Ignore SQLite cache write error
+        }
+        return { found: true, value: res.rows[0].payload as T, source: 'postgres' };
+      }
+      return { found: false, value: null, source: 'postgres' };
+    } catch (err) {
+      logger.warn('database', `Live PostgreSQL read failed for "${cleanKey}": ${(err as Error).message}`);
+    }
+  }
+
+  const local = dbGetSync<T>(cleanKey);
+  return { found: local !== null, value: local, source: 'sqlite' };
+}
+
 export function getDatabaseStatus(): {
   engine: 'mongodb+sqlite' | 'postgres+sqlite' | 'sqlite';
   dataDir: string;

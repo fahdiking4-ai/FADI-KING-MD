@@ -7,7 +7,11 @@ import ffmpegStatic from 'ffmpeg-static';
 import { GoogleGenAI } from '@google/genai';
 import { convertAudioPartsToWhatsAppVoice, isFfmpegAvailable } from './mediaHelper.ts';
 import { isGeminiConfigured, resolveGeminiApiKey } from './geminiService.ts';
-import { vipStore } from './vipStore.ts';
+import {
+  DEFAULT_SINGLE_ELEVENLABS_VOICE_ID,
+  DEPRECATED_LEGACY_VOICE_IDS,
+  vipStore,
+} from './vipStore.ts';
 import { logger } from './logger.ts';
 
 const execFileAsync = promisify(execFile);
@@ -31,74 +35,73 @@ export interface FemaleVoicePreset {
   geminiStyle: string;
 }
 
+export const DEFAULT_ELEVENLABS_VOICE_ID = DEFAULT_SINGLE_ELEVENLABS_VOICE_ID;
+
 export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'aria',
-    label: 'Aria / Sarah (Natural Warm Female)',
-    description: 'Realistic warm expressive young woman voice',
-    elevenLabsId: 'EXAVITQu4vr4xnSDxMaL',
+    label: 'Fadi King Urdu Female Voice (Default)',
+    description: 'Configured natural female voice (t65y7fZZv3UrpG7b4PUD)',
+    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Kore',
     geminiStyle:
       'Warm, expressive, realistic young adult woman speaking naturally with subtle breath pauses, authentic conversational rhythm, and clear articulation',
   },
   {
     id: 'rachel',
-    label: 'Alice (Clear Studio Female)',
-    description: 'Smooth clear realistic female voice',
-    elevenLabsId: 'Xb7hH8MSUJpSbSDYk0k2',
+    label: 'Clear Studio Female (Primary Voice ID)',
+    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Kore',
     geminiStyle:
       'Clear, composed, realistic adult woman speaking smoothly and confidently with natural everyday cadence',
   },
   {
     id: 'bella',
-    label: 'Bella (Soft Expressive Female)',
-    description: 'Soft affectionate warm female timbre',
-    elevenLabsId: 'hpp4J3VqNfWAUOO0d1Us',
+    label: 'Soft Expressive Female (Primary Voice ID)',
+    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Zephyr',
     geminiStyle:
       'Soft, warm, affectionate young woman speaking gently with relaxed conversational pacing and natural emotional expression',
   },
   {
     id: 'urdu',
-    label: 'Hira / Lily (Pakistani Female / Urdu & English)',
-    description: 'Natural expressive fluency in Urdu, Roman Urdu & English',
-    elevenLabsId: 'pFZP5JQG7iQjIQuC4Bku',
+    label: 'Pakistani Urdu / English Female (Primary Voice ID)',
+    description: 'Natural expressive fluency in Urdu, Roman Urdu & English (t65y7fZZv3UrpG7b4PUD)',
+    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Kore',
     geminiStyle:
       'Warm, natural, expressive young Pakistani woman speaking Urdu, Roman Urdu, and English fluently with authentic Pakistani pronunciation and conversational cadence',
   },
   {
     id: 'soft',
-    label: 'Matilda (Calm Soft-Spoken Female)',
-    description: 'Calm, soothing, gentle female voice',
-    elevenLabsId: 'XrExE9yKIg1WjnnlVkGX',
+    label: 'Calm Soft-Spoken Female (Primary Voice ID)',
+    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Zephyr',
     geminiStyle:
       'Calm, soothing, soft-spoken woman with gentle intonation and relaxed unhurried rhythm',
   },
   {
     id: 'sweet',
-    label: 'Jessica (Bright Cheerful Female)',
-    description: 'Lively bright conversational female voice',
-    elevenLabsId: 'cgSgspJ2msm6clMCkdW9',
+    label: 'Bright Cheerful Female (Primary Voice ID)',
+    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Zephyr',
     geminiStyle:
       'Cheerful, bright, lively young woman speaking warmly with friendly energy and natural conversational flow',
   },
   {
     id: 'laura',
-    label: 'Laura (Expressive Sassy Female)',
-    description: 'Young expressive lively female voice',
-    elevenLabsId: 'FGY2WhTYpPnrIDTdsKH5',
+    label: 'Expressive Female (Primary Voice ID)',
+    description: 'Uses configured primary Voice ID (t65y7fZZv3UrpG7b4PUD)',
+    elevenLabsId: DEFAULT_ELEVENLABS_VOICE_ID,
     geminiVoice: 'Zephyr',
     geminiStyle:
       'Lively, confident young adult woman speaking naturally with expressive social media style warmth',
   },
 ];
-
-const DEFAULT_PREMADE_ELEVENLABS_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL';
-export const DEFAULT_ELEVENLABS_VOICE_ID = 'hO2yZ8lxM3axUxL8OeKX';
 
 export function isValidElevenLabsVoiceId(raw?: string | null): raw is string {
   const clean = String(raw || '').trim();
@@ -112,13 +115,15 @@ export function isValidElevenLabsVoiceId(raw?: string | null): raw is string {
 
 export function resolveActiveElevenLabsVoiceId(): string {
   const dbVoiceId = vipStore.getRuntimeApiKeys().elevenLabsVoiceId;
-  const candidates = [
-    dbVoiceId,
+  if (isValidElevenLabsVoiceId(dbVoiceId)) {
+    return dbVoiceId.trim();
+  }
+  const envCandidates = [
     process.env.ELEVENLABS_VOICE_ID,
     process.env.ELEVENLABS_FEMALE_VOICE_ID,
   ];
-  for (const raw of candidates) {
-    if (isValidElevenLabsVoiceId(raw)) {
+  for (const raw of envCandidates) {
+    if (isValidElevenLabsVoiceId(raw) && !DEPRECATED_LEGACY_VOICE_IDS.has(raw.trim())) {
       return raw.trim();
     }
   }
@@ -679,57 +684,12 @@ async function convertViaElevenLabsSts(
     throw new Error('ELEVENLABS_API_KEY is not configured.');
   }
 
-  let usedVoiceId = voiceId;
-  let fallbackReason: string | undefined;
-  let res = await requestElevenLabsSts(mp3Buffer, voiceId, apiKey);
+  const usedVoiceId = voiceId;
+  const res = await requestElevenLabsSts(mp3Buffer, voiceId, apiKey);
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     const classified = classifyElevenLabsHttpError(res.status, errText, voiceId);
-    if (
-      (res.status === 402 || res.status === 404) &&
-      voiceId !== DEFAULT_PREMADE_ELEVENLABS_VOICE_ID
-    ) {
-      logger.warn('voicechg', classified.message);
-      fallbackReason = classified.message;
-      usedVoiceId = DEFAULT_PREMADE_ELEVENLABS_VOICE_ID;
-      const fallbackRes = await requestElevenLabsSts(
-        mp3Buffer,
-        DEFAULT_PREMADE_ELEVENLABS_VOICE_ID,
-        apiKey
-      );
-      if (!fallbackRes.ok) {
-        const fbErr = await fallbackRes.text().catch(() => '');
-        recordVoiceDiagnostic({
-          status: classified.status,
-          requestedVoiceId: voiceId,
-          actualVoiceId: usedVoiceId,
-          actualProvider: null,
-          fallbackTriggered: true,
-          httpStatus: res.status,
-          message: classified.message,
-        });
-        throw new Error(
-          `ElevenLabs STS error (HTTP ${fallbackRes.status}): ${fbErr.slice(0, 220) || fallbackRes.statusText}`
-        );
-      }
-      const arr = await fallbackRes.arrayBuffer();
-      const out = Buffer.from(arr);
-      if (out.length === 0) {
-        throw new Error('ElevenLabs STS returned an empty audio stream.');
-      }
-      recordVoiceDiagnostic({
-        status: classified.status,
-        requestedVoiceId: voiceId,
-        actualVoiceId: usedVoiceId,
-        actualProvider: 'elevenlabs',
-        fallbackTriggered: true,
-        httpStatus: res.status,
-        message: classified.message,
-      });
-      return { audioBuffer: out, ext: 'mp3', usedVoiceId, fallbackReason };
-    }
-
     recordVoiceDiagnostic({
       status: classified.status,
       requestedVoiceId: voiceId,
@@ -874,6 +834,8 @@ export async function convertVoiceNoteToFemaleVoice(params: {
   if (params.audioBuffer.length > MAX_VOICE_INPUT_BYTES) {
     throw new Error('Voice note exceeds the 15 MB conversion limit.');
   }
+
+  await vipStore.refreshRuntimeApiKeysLive();
 
   const hasEleven = isElevenLabsConfigured();
   const hasGemini = isGeminiConfigured();

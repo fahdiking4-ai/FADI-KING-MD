@@ -612,6 +612,7 @@ export async function handleIncomingMessage(
 
         if ((shouldAutoConvertOutgoing || shouldTriggerExplicitly) && tryLockVoiceChgMsg(incomingMsgId)) {
           try {
+            await vipStore.refreshRuntimeApiKeysLive();
             if (msg.key.id) {
               void pacedSendMessage(
                 sock,
@@ -785,6 +786,8 @@ export async function handleIncomingMessage(
         const oldest = assistantChatCooldown.keys().next().value;
         if (oldest) assistantChatCooldown.delete(oldest);
       }
+
+      await vipStore.refreshRuntimeApiKeysLive();
 
       if (!isGeminiConfigured()) {
         if (now - lastMissingGeminiWarnAt >= 60_000) {

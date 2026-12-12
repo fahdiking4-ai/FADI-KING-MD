@@ -14,6 +14,7 @@ import {
   dbGetSync,
   dbSeedSync,
   dbSetSync,
+  fetchStoreKeyFromRemote,
   migrateLegacyJsonIfMissing,
   persistStoreKeyNow,
   refreshStoreKeysFromRemote,
@@ -165,12 +166,19 @@ export interface SavedVoiceIdEntry {
   addedAt: string;
 }
 
+export const DEFAULT_SINGLE_ELEVENLABS_VOICE_ID = 't65y7fZZv3UrpG7b4PUD';
+export const DEPRECATED_LEGACY_VOICE_IDS = new Set([
+  'JGFeNeKX2sDSABCaHyv9',
+  'hO2yZ8lxM3axUxL8OeKX',
+]);
+
 export interface RuntimeApiKeysConfig {
   elevenLabsApiKey?: string;
   geminiApiKey?: string;
   elevenLabsVoiceId?: string;
   savedVoiceIds?: SavedVoiceIdEntry[];
   migratedToHo2Voice?: boolean;
+  migratedToT65Voice?: boolean;
   updatedAt?: string;
 }
 
@@ -194,6 +202,26 @@ export function getInitialEnvRuntimeKeys() {
   return { ...INITIAL_ENV_RUNTIME_KEYS };
 }
 
+function resolveNonDeprecatedEnvVoiceId(): string | undefined {
+  const candidates = [
+    INITIAL_ENV_RUNTIME_KEYS.elevenLabsVoiceId,
+    INITIAL_ENV_RUNTIME_KEYS.elevenLabsFemaleVoiceId,
+  ];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim();
+    if (
+      clean &&
+      clean !== 'YOUR_VOICE_ID' &&
+      !clean.startsWith('MY_') &&
+      /^[A-Za-z0-9_-]{10,60}$/.test(clean) &&
+      !DEPRECATED_LEGACY_VOICE_IDS.has(clean)
+    ) {
+      return clean;
+    }
+  }
+  return undefined;
+}
+
 function syncRuntimeApiKeysToProcessEnv(keys: RuntimeApiKeysConfig): void {
   if (keys.elevenLabsApiKey) {
     process.env.ELEVENLABS_API_KEY = keys.elevenLabsApiKey;
@@ -215,16 +243,9 @@ function syncRuntimeApiKeysToProcessEnv(keys: RuntimeApiKeysConfig): void {
     process.env.ELEVENLABS_VOICE_ID = keys.elevenLabsVoiceId;
     process.env.ELEVENLABS_FEMALE_VOICE_ID = keys.elevenLabsVoiceId;
   } else {
-    if (INITIAL_ENV_RUNTIME_KEYS.elevenLabsVoiceId !== undefined) {
-      process.env.ELEVENLABS_VOICE_ID = INITIAL_ENV_RUNTIME_KEYS.elevenLabsVoiceId;
-    } else {
-      delete process.env.ELEVENLABS_VOICE_ID;
-    }
-    if (INITIAL_ENV_RUNTIME_KEYS.elevenLabsFemaleVoiceId !== undefined) {
-      process.env.ELEVENLABS_FEMALE_VOICE_ID = INITIAL_ENV_RUNTIME_KEYS.elevenLabsFemaleVoiceId;
-    } else {
-      delete process.env.ELEVENLABS_FEMALE_VOICE_ID;
-    }
+    const fallbackVoice = resolveNonDeprecatedEnvVoiceId() || DEFAULT_SINGLE_ELEVENLABS_VOICE_ID;
+    process.env.ELEVENLABS_VOICE_ID = fallbackVoice;
+    process.env.ELEVENLABS_FEMALE_VOICE_ID = fallbackVoice;
   }
 }
 
@@ -239,6 +260,7 @@ let afkUsersCache: Record<string, AfkUserEntry> | null = null;
 let commandTimingsCache: Record<string, CommandTimingRule> | null = null;
 let voiceChangerCache: VoiceChangerConfig | null = null;
 let runtimeApiKeysCache: RuntimeApiKeysConfig | null = null;
+let liveKeysRefreshPromise: Promise<RuntimeApiKeysConfig> | null = null;
 
 registerDbHydrationHook(() => {
   vipsCache = null;
@@ -1435,14 +1457,25 @@ export const vipStore = {
           ? stored.elevenLabsVoiceId.trim()
           : undefined;
       const shouldMigrateLegacyVoice =
-        !stored?.migratedToHo2Voice && rawVoiceId === 'JGFeNeKX2sDSABCaHyv9';
-      const resolvedVoiceId = shouldMigrateLegacyVoice ? 'hO2yZ8lxM3axUxL8OeKX' : rawVoiceId;
+        Boolean(stored) &&
+        !stored?.migratedToT65Voice &&
+        Boolean(rawVoiceId && DEPRECATED_LEGACY_VOICE_IDS.has(rawVoiceId));
+      const resolvedVoiceId = shouldMigrateLegacyVoice
+        ? DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
+        : rawVoiceId && DEPRECATED_LEGACY_VOICE_IDS.has(rawVoiceId)
+          ? DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
+          : rawVoiceId;
 
       const normalizedSaved: SavedVoiceIdEntry[] = [];
       const seenSaved = new Set<string>();
+      let removedDeprecatedSaved = false;
       if (Array.isArray(stored?.savedVoiceIds)) {
         for (const item of stored.savedVoiceIds) {
           const cleanId = typeof item?.id === 'string' ? item.id.trim() : '';
+          if (DEPRECATED_LEGACY_VOICE_IDS.has(cleanId)) {
+            removedDeprecatedSaved = true;
+            continue;
+          }
           if (!/^[A-Za-z0-9_-]{10,60}$/.test(cleanId) || seenSaved.has(cleanId)) continue;
           seenSaved.add(cleanId);
           normalizedSaved.push({
@@ -1459,7 +1492,10 @@ export const vipStore = {
         seenSaved.add(resolvedVoiceId);
         normalizedSaved.unshift({
           id: resolvedVoiceId,
-          label: resolvedVoiceId === 'hO2yZ8lxM3axUxL8OeKX' ? 'Default Urdu Female Voice' : 'Active Custom Voice',
+          label:
+            resolvedVoiceId === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
+              ? 'Default Urdu Female Voice'
+              : 'Active Custom Voice',
           addedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : new Date().toISOString(),
         });
       }
@@ -1475,10 +1511,10 @@ export const vipStore = {
             : undefined,
         elevenLabsVoiceId: resolvedVoiceId,
         savedVoiceIds: normalizedSaved,
-        migratedToHo2Voice: stored?.migratedToHo2Voice || shouldMigrateLegacyVoice ? true : undefined,
+        migratedToT65Voice: stored?.migratedToT65Voice || shouldMigrateLegacyVoice ? true : undefined,
         updatedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : undefined,
       };
-      if (shouldMigrateLegacyVoice) {
+      if (stored && (shouldMigrateLegacyVoice || removedDeprecatedSaved)) {
         dbSetSync('api_keys', runtimeApiKeysCache);
       }
       syncRuntimeApiKeysToProcessEnv(runtimeApiKeysCache);
@@ -1497,7 +1533,14 @@ export const vipStore = {
     const seen = new Set<string>();
     const pushEntry = (id: string, label: string, addedAt?: string) => {
       const clean = id.trim();
-      if (!/^[A-Za-z0-9_-]{10,60}$/.test(clean) || seen.has(clean)) return;
+      if (
+        !clean ||
+        DEPRECATED_LEGACY_VOICE_IDS.has(clean) ||
+        !/^[A-Za-z0-9_-]{10,60}$/.test(clean) ||
+        seen.has(clean)
+      ) {
+        return;
+      }
       seen.add(clean);
       list.push({
         id: clean,
@@ -1511,7 +1554,7 @@ export const vipStore = {
       pushEntry(
         keys.elevenLabsVoiceId,
         matched?.label ||
-          (keys.elevenLabsVoiceId === 'hO2yZ8lxM3axUxL8OeKX'
+          (keys.elevenLabsVoiceId === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
             ? 'Default Urdu Female Voice'
             : 'Active Custom Voice'),
         matched?.addedAt
@@ -1522,7 +1565,7 @@ export const vipStore = {
       pushEntry(item.id, item.label, item.addedAt);
     }
 
-    pushEntry('hO2yZ8lxM3axUxL8OeKX', 'Default Urdu Female Voice');
+    pushEntry(DEFAULT_SINGLE_ELEVENLABS_VOICE_ID, 'Default Urdu Female Voice');
     return list;
   },
 
@@ -1538,7 +1581,9 @@ export const vipStore = {
   }): RuntimeApiKeysConfig {
     const current = this.getRuntimeApiKeys();
     const currentSaved = Array.isArray(current.savedVoiceIds)
-      ? current.savedVoiceIds.map((v) => ({ ...v }))
+      ? current.savedVoiceIds
+          .filter((v) => !DEPRECATED_LEGACY_VOICE_IDS.has(v.id))
+          .map((v) => ({ ...v }))
       : [];
     const nowIso = new Date().toISOString();
 
@@ -1556,7 +1601,7 @@ export const vipStore = {
           id: cleanId,
           label:
             cleanLabel ||
-            (cleanId === 'hO2yZ8lxM3axUxL8OeKX'
+            (cleanId === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
               ? 'Default Urdu Female Voice'
               : `Custom Voice ${currentSaved.length + 1}`),
           addedAt: nowIso,
@@ -1567,7 +1612,7 @@ export const vipStore = {
     const next: RuntimeApiKeysConfig = {
       ...current,
       savedVoiceIds: currentSaved,
-      migratedToHo2Voice: true,
+      migratedToT65Voice: true,
       updatedAt: nowIso,
     };
     if (patch.elevenLabsApiKey !== undefined) {
@@ -1627,6 +1672,23 @@ export const vipStore = {
   reloadRuntimeApiKeysFromDb(): RuntimeApiKeysConfig {
     runtimeApiKeysCache = null;
     return this.getRuntimeApiKeys();
+  },
+
+  async refreshRuntimeApiKeysLive(): Promise<RuntimeApiKeysConfig> {
+    if (liveKeysRefreshPromise) {
+      return liveKeysRefreshPromise;
+    }
+    liveKeysRefreshPromise = (async () => {
+      try {
+        await fetchStoreKeyFromRemote<RuntimeApiKeysConfig>('api_keys');
+      } catch {
+        // Ignore transient remote read failures; fall back to local DB/cache/env safely
+      }
+      return this.reloadRuntimeApiKeysFromDb();
+    })().finally(() => {
+      liveKeysRefreshPromise = null;
+    });
+    return liveKeysRefreshPromise;
   },
 
   async syncRuntimeApiKeysFromRemote(): Promise<RuntimeApiKeysConfig> {

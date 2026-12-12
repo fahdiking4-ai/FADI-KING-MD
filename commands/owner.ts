@@ -604,6 +604,7 @@ export const ownerCommands: BotCommand[] = [
         }
         const rawKeyArg = (ctx.args[1] || '').trim();
         if (!rawKeyArg || rawKeyArg.toLowerCase() === 'status') {
+          await vipStore.refreshRuntimeApiKeysLive();
           const dbKey = vipStore.getRuntimeApiKeys().geminiApiKey;
           const preview = maskApiKeyPreview(dbKey || process.env.GEMINI_API_KEY);
           const source = dbKey ? 'Database Override' : process.env.GEMINI_API_KEY ? 'Server Environment' : 'Not Set';
@@ -612,7 +613,7 @@ export const ownerCommands: BotCommand[] = [
           return msg;
         }
         if (rawKeyArg.toLowerCase() === 'clear' || rawKeyArg.toLowerCase() === 'reset') {
-          vipStore.setRuntimeApiKeys({ geminiApiKey: null });
+          await vipStore.setRuntimeApiKeysAndPersist({ geminiApiKey: null });
           const msg = `🔑 Cleared DB-saved Gemini API key override.`;
           await ctx.reply(msg);
           return msg;
@@ -622,8 +623,8 @@ export const ownerCommands: BotCommand[] = [
           await ctx.reply(msg);
           return msg;
         }
-        vipStore.setRuntimeApiKeys({ geminiApiKey: rawKeyArg });
-        const msg = `✅ *Gemini AI API Key Saved Securely on Server*\n• Key: \`${maskApiKeyPreview(rawKeyArg)}\`\n• Stored in persistent server database.`;
+        const savedGem = await vipStore.setRuntimeApiKeysAndPersist({ geminiApiKey: rawKeyArg });
+        const msg = `✅ *Gemini AI API Key Saved Securely on Server*\n• Key: \`${maskApiKeyPreview(rawKeyArg)}\`\n• Stored in ${savedGem.persistence.persistedToMongo ? 'MongoDB + Live Memory' : 'persistent server database'}.`;
         await ctx.reply(msg);
         return msg;
       }
@@ -1371,6 +1372,7 @@ export const ownerCommands: BotCommand[] = [
         const lowerTarget = cleanTarget.toLowerCase();
 
         if (!cleanTarget || lowerTarget === 'list' || lowerTarget === 'voices') {
+          await vipStore.refreshRuntimeApiKeysLive();
           const summaryNow = getJarvisStatusSummary();
           const saved = vipStore.listSavedVoiceIds();
           const savedLines = saved.map(
@@ -1450,7 +1452,7 @@ export const ownerCommands: BotCommand[] = [
         }
 
         if (!isValidElevenLabsVoiceId(resolvedVoiceId)) {
-          const msg = `❌ Invalid ElevenLabs Voice ID \`${cleanTarget}\`.\nElevenLabs Voice IDs 10–60 alphanumeric characters ki hoti hain (e.g. \`hO2yZ8lxM3axUxL8OeKX\`).`;
+          const msg = `❌ Invalid ElevenLabs Voice ID \`${cleanTarget}\`.\nElevenLabs Voice IDs 10–60 alphanumeric characters ki hoti hain (e.g. \`t65y7fZZv3UrpG7b4PUD\`).`;
           await ctx.reply(msg);
           return msg;
         }
@@ -1504,7 +1506,7 @@ export const ownerCommands: BotCommand[] = [
         return applyVoiceIdLive(rawArg1, ctx.args.slice(2));
       }
 
-      // If user directly pasted a 15-60 char ElevenLabs Voice ID after .jarvis (e.g. ".jarvis hO2yZ8lxM3axUxL8OeKX")
+      // If user directly pasted a 15-60 char ElevenLabs Voice ID after .jarvis (e.g. ".jarvis t65y7fZZv3UrpG7b4PUD")
       if (
         rawArg0 &&
         !/^(on|off|text|text_only|voice|voice_only|both|mode|status|help|voices)$/i.test(rawArg0) &&
@@ -1513,6 +1515,7 @@ export const ownerCommands: BotCommand[] = [
         return applyVoiceIdLive(rawArg0, ctx.args.slice(1));
       }
 
+      await vipStore.refreshRuntimeApiKeysLive();
       const summary = getJarvisStatusSummary();
 
       const requestedMode =

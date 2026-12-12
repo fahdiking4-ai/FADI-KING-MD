@@ -1119,8 +1119,10 @@ export async function synthesizeTtsVoiceNote(
 
   const detectedLang = langHint || (/[\u0600-\u06FF]/.test(clean) ? 'ur' : 'ur-PK');
 
-  // Prefer the configured ElevenLabs Voice ID (e.g. ELEVENLABS_VOICE_ID) whenever available
+  // Prefer the configured ElevenLabs Voice ID (t65y7fZZv3UrpG7b4PUD or Admin Panel override) whenever available
   try {
+    const { vipStore } = await import('./vipStore.ts');
+    await vipStore.refreshRuntimeApiKeysLive();
     const { isElevenLabsConfigured } = await import('./voiceChanger.ts');
     if (isElevenLabsConfigured()) {
       const { synthesizeJarvisFemaleVoice } = await import('./jarvisService.ts');

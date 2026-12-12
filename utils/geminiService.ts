@@ -51,6 +51,7 @@ export async function generateAiChatReply(
   userMessage: string,
   senderNameOrOptions: string | AiChatReplyOptions = 'Friend'
 ): Promise<string> {
+  await vipStore.refreshRuntimeApiKeysLive();
   const ai = getGeminiClient();
   const opts: AiChatReplyOptions =
     typeof senderNameOrOptions === 'string'
