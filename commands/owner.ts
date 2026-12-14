@@ -3,7 +3,7 @@ import { applyAlwaysOnlinePresenceAcrossSockets } from '../handlers/connection.t
 import { dispatchOpenGcProtectedPost } from '../handlers/group.ts';
 import { anticallStore } from '../utils/anticallStore.ts';
 import { crashGuardStore } from '../utils/crashGuard.ts';
-import { generateAiChatReply, isGeminiConfigured } from '../utils/geminiService.ts';
+import { generateAiChatReply, isGroqConfigured } from '../utils/groqService.ts';
 import {
   appendFadiKingPromoIfRelevant,
   getJarvisStatusSummary,
@@ -605,26 +605,26 @@ export const ownerCommands: BotCommand[] = [
         const rawKeyArg = (ctx.args[1] || '').trim();
         if (!rawKeyArg || rawKeyArg.toLowerCase() === 'status') {
           await vipStore.refreshRuntimeApiKeysLive();
-          const dbKey = vipStore.getRuntimeApiKeys().geminiApiKey;
-          const preview = maskApiKeyPreview(dbKey || process.env.GEMINI_API_KEY);
-          const source = dbKey ? 'Database Override' : process.env.GEMINI_API_KEY ? 'Server Environment' : 'Not Set';
-          const msg = `🔑 *Gemini AI API Key*\n• Status: \`${preview}\` (${source})\n• Update: \`${ctx.prefix}ai setkey <GEMINI_API_KEY>\`\n• Reset to env: \`${ctx.prefix}ai setkey clear\``;
+          const dbKey = vipStore.getRuntimeApiKeys().groqApiKey;
+          const preview = maskApiKeyPreview(dbKey || process.env.GROQ_API_KEY);
+          const source = dbKey ? 'Database Override' : process.env.GROQ_API_KEY ? 'Server Environment' : 'Not Set';
+          const msg = `🔑 *Groq AI API Key*\n• Status: \`${preview}\` (${source})\n• Update: \`${ctx.prefix}ai setkey <GROQ_API_KEY>\`\n• Reset to env: \`${ctx.prefix}ai setkey clear\``;
           await ctx.reply(msg);
           return msg;
         }
         if (rawKeyArg.toLowerCase() === 'clear' || rawKeyArg.toLowerCase() === 'reset') {
-          await vipStore.setRuntimeApiKeysAndPersist({ geminiApiKey: null });
-          const msg = `🔑 Cleared DB-saved Gemini API key override.`;
+          await vipStore.setRuntimeApiKeysAndPersist({ groqApiKey: null });
+          const msg = `🔑 Cleared DB-saved Groq API key override.`;
           await ctx.reply(msg);
           return msg;
         }
-        if (!(rawKeyArg.startsWith('AQ.') || rawKeyArg.startsWith('AIza')) || rawKeyArg.length < 20) {
-          const msg = `❌ Unrecognized Gemini API key format. Keys start with \`AQ....\` or \`AIza...\`.`;
+        if (!rawKeyArg.startsWith('gsk_') || rawKeyArg.length < 20) {
+          const msg = `❌ Unrecognized Groq API key format. Keys start with \`gsk_...\`.`;
           await ctx.reply(msg);
           return msg;
         }
-        const savedGem = await vipStore.setRuntimeApiKeysAndPersist({ geminiApiKey: rawKeyArg });
-        const msg = `✅ *Gemini AI API Key Saved Securely on Server*\n• Key: \`${maskApiKeyPreview(rawKeyArg)}\`\n• Stored in ${savedGem.persistence.persistedToMongo ? 'MongoDB + Live Memory' : 'persistent server database'}.`;
+        const savedGroq = await vipStore.setRuntimeApiKeysAndPersist({ groqApiKey: rawKeyArg });
+        const msg = `✅ *Groq AI API Key Saved Securely on Server*\n• Key: \`${maskApiKeyPreview(rawKeyArg)}\`\n• Stored in ${savedGroq.persistence.persistedToMongo ? 'MongoDB + Live Memory' : 'persistent server database'}.`;
         await ctx.reply(msg);
         return msg;
       }
@@ -687,8 +687,8 @@ export const ownerCommands: BotCommand[] = [
           }
           vipStore.updateGroupConfig(ctx.chatId, { aiEnabled: enabled });
           const missingKeyNote =
-            enabled && !isGeminiConfigured()
-              ? '\n⚠️ _Note: Server GEMINI_API_KEY is not configured yet, so assistant replies will stay paused until configured._'
+            enabled && !isGroqConfigured()
+              ? '\n⚠️ _Note: Server GROQ_API_KEY is not configured yet, so assistant replies will stay paused until configured._'
               : '';
           const msg = enabled
             ? `🤖 *Fadi King Group Assistant: ON*\nActive *only in this group*! I will reply politely in Pakistani Urdu and assist members with answers, DPs, logos, and images.\n_(Use \`${ctx.prefix}ai off\` to disable)_${missingKeyNote}`
@@ -1606,8 +1606,8 @@ export const ownerCommands: BotCommand[] = [
                 `• Scope: Strictly active in this group only (other groups & IB stay unaffected)`,
                 `• Language: Polite Pakistani Urdu + Custom DP/Logo/Image generation`,
                 `• Output Mode: *${formatModeLabel(cfg.jarvisOutputMode)}*`,
-                `• Engine: ${summary.geminiReady ? 'Ready' : '⚠️ Missing GEMINI_API_KEY'}`,
-                `• Female Voice: ${summary.elevenLabsReady ? `ElevenLabs Ready (\`${summary.voiceId}\`)` : summary.geminiReady ? 'Female Voice Fallback Ready' : '⚠️ Missing Voice API Key'}`,
+                `• Engine: ${summary.groqReady ? 'Ready' : '⚠️ Missing GROQ_API_KEY'}`,
+                `• Female Voice: ${summary.elevenLabsReady ? `ElevenLabs Ready (\`${summary.voiceId}\`)` : '⚠️ Missing ELEVENLABS_API_KEY'}`,
                 ...diagWarn,
               ].join('\n')
             : `🎙️ *Fadi King Digital Assistant turned OFF*\nAutomatic replies are now paused for this group.`;
@@ -1627,8 +1627,8 @@ export const ownerCommands: BotCommand[] = [
               `• Scope: Responds to all users in Private IB only (groups remain separate)`,
               `• Language: Polite Pakistani Urdu + Custom DP/Logo/Image generation`,
               `• Output Mode: *${formatModeLabel(updated.jarvisOutputMode)}*`,
-              `• Engine: ${summary.geminiReady ? 'Ready' : '⚠️ Missing GEMINI_API_KEY'}`,
-              `• Female Voice: ${summary.elevenLabsReady ? `ElevenLabs Ready (\`${summary.voiceId}\`)` : summary.geminiReady ? 'Female Voice Fallback Ready' : '⚠️ Missing Voice API Key'}`,
+              `• Engine: ${summary.groqReady ? 'Ready' : '⚠️ Missing GROQ_API_KEY'}`,
+              `• Female Voice: ${summary.elevenLabsReady ? `ElevenLabs Ready (\`${summary.voiceId}\`)` : '⚠️ Missing ELEVENLABS_API_KEY'}`,
               ...diagWarn,
             ].join('\n')
           : `🎙️ *Fadi King Digital Assistant turned OFF (IB)*\nPrivate IB auto-replies and voice notes are now paused.`;
@@ -1644,8 +1644,8 @@ export const ownerCommands: BotCommand[] = [
         `• ${ctx.isGroup ? 'This Group Status' : 'Private IB Status'}: *${scopeStatus ? 'ON' : 'OFF'}*`,
         `• Output Mode: *${formatModeLabel(cfg.jarvisOutputMode)}*`,
         `• Scope Control: Replies ONLY in activated IB or specifically activated groups`,
-        `• Gemini Key: ${summary.geminiReady ? `✅ Configured (\`${summary.geminiPreview}\`)` : '❌ Not Set'}`,
-        `• ElevenLabs Key: ${summary.elevenLabsReady ? `✅ Configured (\`${summary.elevenLabsPreview}\`)` : '❌ Not Set (Female TTS fallback)'}`,
+        `• Groq Key: ${summary.groqReady ? `✅ Configured (\`${summary.groqPreview}\`)` : '❌ Not Set'}`,
+        `• ElevenLabs Key: ${summary.elevenLabsReady ? `✅ Configured (\`${summary.elevenLabsPreview}\`)` : '❌ Not Set'}`,
         `• Live Voice ID: \`${summary.voiceId}\` (${savedVoices.length} saved)`,
         ...(summary.voiceDiagnostic.status !== 'untested'
           ? [

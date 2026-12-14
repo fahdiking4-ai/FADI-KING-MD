@@ -110,7 +110,7 @@ const SOURCE_FILES = [
   'utils/reportStore.ts',
   'utils/chatHistoryStore.ts',
   'utils/reminderStore.ts',
-  'utils/geminiService.ts',
+  'utils/groqService.ts',
   'utils/jarvisService.ts',
   'utils/aiImageGenerator.ts',
   'utils/voiceChanger.ts',
@@ -510,9 +510,9 @@ async function startServer(): Promise<void> {
       aiEnabled: Boolean(g.aiEnabled),
     }));
     return {
-      geminiConfigured: summary.geminiReady,
-      geminiPreview: summary.geminiPreview,
-      geminiSource: summary.geminiSource,
+      groqConfigured: summary.groqReady,
+      groqPreview: summary.groqPreview,
+      groqSource: summary.groqSource,
       elevenLabsConfigured: summary.elevenLabsReady,
       elevenLabsPreview: summary.elevenLabsPreview,
       elevenLabsSource: summary.elevenLabsSource,
@@ -697,11 +697,11 @@ async function startServer(): Promise<void> {
     const body = req.body || {};
     const prevCfg = loadConfig();
 
-    const clearGemini = Boolean(body.clearGeminiApiKey);
+    const clearGroq = Boolean(body.clearGroqApiKey);
     const clearElevenLabs = Boolean(body.clearElevenLabsApiKey);
     const clearVoiceId = Boolean(body.clearElevenLabsVoiceId);
 
-    const rawGemini = typeof body.geminiApiKey === 'string' ? stripKeyQuotes(body.geminiApiKey) : '';
+    const rawGroq = typeof body.groqApiKey === 'string' ? stripKeyQuotes(body.groqApiKey) : '';
     const rawElevenLabs =
       typeof body.elevenLabsApiKey === 'string' ? stripKeyQuotes(body.elevenLabsApiKey) : '';
     const rawVoiceId =
@@ -723,11 +723,11 @@ async function startServer(): Promise<void> {
       typeof body.editVoiceLabel === 'string' ? body.editVoiceLabel.trim().slice(0, 48) : '';
     const activateEditedVoice = body.activateEditedVoice !== false;
 
-    if (!clearGemini && rawGemini) {
-      if (rawGemini.length < 12 || /\s/.test(rawGemini)) {
+    if (!clearGroq && rawGroq) {
+      if (rawGroq.length < 12 || /\s/.test(rawGroq)) {
         return res.status(400).json({
           ok: false,
-          error: 'GEMINI_API_KEY must be at least 12 characters with no spaces.',
+          error: 'GROQ_API_KEY must be at least 12 characters with no spaces.',
         });
       }
     }
@@ -764,7 +764,7 @@ async function startServer(): Promise<void> {
     }
 
     const keyPatch: {
-      geminiApiKey?: string | null;
+      groqApiKey?: string | null;
       elevenLabsApiKey?: string | null;
       elevenLabsVoiceId?: string | null;
       voiceLabel?: string;
@@ -778,10 +778,10 @@ async function startServer(): Promise<void> {
       removeVoiceId?: string;
     } = {};
 
-    if (clearGemini) {
-      keyPatch.geminiApiKey = null;
-    } else if (rawGemini) {
-      keyPatch.geminiApiKey = rawGemini;
+    if (clearGroq) {
+      keyPatch.groqApiKey = null;
+    } else if (rawGroq) {
+      keyPatch.groqApiKey = rawGroq;
     }
 
     if (clearElevenLabs) {
@@ -884,8 +884,8 @@ async function startServer(): Promise<void> {
     const persistenceError = keyPersistence?.error || cfgPersistence?.error;
 
     const railwayVars: Record<string, string> = {};
-    if (keyPatch.geminiApiKey && typeof keyPatch.geminiApiKey === 'string') {
-      railwayVars.GEMINI_API_KEY = keyPatch.geminiApiKey;
+    if (keyPatch.groqApiKey && typeof keyPatch.groqApiKey === 'string') {
+      railwayVars.GROQ_API_KEY = keyPatch.groqApiKey;
     }
     if (keyPatch.elevenLabsApiKey && typeof keyPatch.elevenLabsApiKey === 'string') {
       railwayVars.ELEVENLABS_API_KEY = keyPatch.elevenLabsApiKey;
@@ -929,7 +929,7 @@ async function startServer(): Promise<void> {
     const aiSettings = buildAdminAiSettingsPayload();
     logger.info(
       'aiSettings',
-      `Admin updated AI configuration (outputMode=${aiSettings.jarvisOutputMode}, ib=${aiSettings.ibAssistantEnabled}, gemini=${aiSettings.geminiSource}, elevenLabs=${aiSettings.elevenLabsSource}, voiceId=${aiSettings.elevenLabsVoiceId}, mongoPersisted=${mongoPersisted})`
+      `Admin updated AI configuration (outputMode=${aiSettings.jarvisOutputMode}, ib=${aiSettings.ibAssistantEnabled}, groq=${aiSettings.groqSource}, elevenLabs=${aiSettings.elevenLabsSource}, voiceId=${aiSettings.elevenLabsVoiceId}, mongoPersisted=${mongoPersisted})`
     );
 
     return res.json({

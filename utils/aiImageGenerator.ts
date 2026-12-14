@@ -1,6 +1,5 @@
-import { GoogleGenAI, Type } from '@google/genai';
 import { Resvg } from '@resvg/resvg-js';
-import { resolveGeminiApiKey } from './geminiService.ts';
+import { groqChatCompletion } from './groqService.ts';
 import { sanitizePersonaText } from './jarvisService.ts';
 import { logger } from './logger.ts';
 import { resolveBundledWelcomeFonts } from './mediaHelper.ts';
@@ -27,17 +26,6 @@ const ACTION_VERB_HINT_REGEX =
 const URDU_VISUAL_KEYWORDS =
   /(?:ڈی\s*پی|پروفائل\s*پک|پروفائل\s*تصویر|لوگو|تصویر|پوسٹر|بینر|وال\s*پیپر|امیج)/;
 
-function getClient(): GoogleGenAI {
-  const apiKey = resolveGeminiApiKey();
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
 
 function escapeXml(value: string): string {
   return String(value || '')
@@ -94,55 +82,22 @@ export async function detectAndParseImageIntent(userMessage: string): Promise<Im
   }
 
   try {
-    const ai = getClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: `Analyze this WhatsApp user message and decide whether they are asking the bot to CREATE/GENERATE/MAKE a visual graphic (a DP / profile picture, logo, or custom image/poster/illustration).\n\nUser message: "${clean.slice(0, 800)}"\n\nReturn shouldGenerate=false if they are only asking a general question (e.g. "what is a logo?", "how do I change my WhatsApp DP?"). Return shouldGenerate=true if they want an actual DP, logo, banner, wallpaper, or image made/sent.`,
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            shouldGenerate: { type: Type.BOOLEAN },
-            kind: { type: Type.STRING, enum: ['dp', 'logo', 'image'] },
-            titleText: { type: Type.STRING },
-            subtitleText: { type: Type.STRING },
-            primaryColor: { type: Type.STRING },
-            accentColor: { type: Type.STRING },
-            visualPrompt: { type: Type.STRING },
-            urduIntro: { type: Type.STRING },
-          },
-          required: [
-            'shouldGenerate',
-            'kind',
-            'titleText',
-            'subtitleText',
-            'primaryColor',
-            'accentColor',
-            'visualPrompt',
-            'urduIntro',
-          ],
-        },
-        systemInstruction: [
-          'You classify image creation requests for Fadi King Digital Assistant on WhatsApp.',
-          'titleText should be clean Latin/ASCII letters (e.g. name, brand, or short 1-3 word title to display on the graphic; max 22 chars).',
-          'subtitleText should be a crisp short tagline in Latin/ASCII letters (max 30 chars).',
-          'primaryColor and accentColor must be valid 6-digit hex colors matching the user mood (e.g. #0f766e, #f59e0b, #e11d48, #2563eb).',
-          'urduIntro must be 1 short, friendly casual Pakistani Urdu line (under 12 words) letting the user know their DP, logo, or image is ready (NEVER mention Jarvis, Gemini, or any AI model name, and do NOT include ads or links).',
-        ].join(' '),
-      },
+    const rawJson = await groqChatCompletion({
+      systemInstruction: [
+        'You classify image creation requests for Fadi King Digital Assistant on WhatsApp and return ONLY valid JSON.',
+        'JSON schema: {"shouldGenerate": boolean, "kind": "dp"|"logo"|"image", "titleText": string, "subtitleText": string, "primaryColor": string, "accentColor": string, "visualPrompt": string, "urduIntro": string}.',
+        'titleText should be clean Latin/ASCII letters (e.g. name, brand, or short 1-3 word title to display on the graphic; max 22 chars).',
+        'subtitleText should be a crisp short tagline in Latin/ASCII letters (max 30 chars).',
+        'primaryColor and accentColor must be valid 6-digit hex colors matching the user mood (e.g. #0f766e, #f59e0b, #e11d48, #2563eb).',
+        'urduIntro must be 1 short, friendly casual Pakistani Urdu line (under 12 words) letting the user know their DP, logo, or image is ready (NEVER mention Jarvis, Gemini, Groq, Llama, or any AI model name, and do NOT include ads or links).',
+      ].join(' '),
+      userPrompt: `Analyze this WhatsApp user message and decide whether they are asking the bot to CREATE/GENERATE/MAKE a visual graphic (a DP / profile picture, logo, or custom image/poster/illustration).\n\nUser message: "${clean.slice(0, 800)}"\n\nReturn shouldGenerate=false if they are only asking a general question (e.g. "what is a logo?", "how do I change my WhatsApp DP?"). Return shouldGenerate=true if they want an actual DP, logo, banner, wallpaper, or image made/sent.`,
+      jsonMode: true,
+      temperature: 0.3,
+      maxTokens: 350,
     });
 
-    const parsed = JSON.parse(response.text || '{}') as Partial<ImageIntentResult>;
+    const parsed = JSON.parse(rawJson || '{}') as Partial<ImageIntentResult>;
     const kind: VisualAssetKind =
       parsed.kind === 'dp' || parsed.kind === 'logo' || parsed.kind === 'image'
         ? parsed.kind
@@ -347,7 +302,6 @@ export async function generateCustomVisualPng(params: {
         : 'Design a vibrant, richly detailed 1024x1024 vector digital artwork / poster scene matching the user request, featuring layered depth, lighting gradients, clean visual storytelling, and balanced framing.';
 
   try {
-    const ai = getClient();
     const promptText = [
       `Create a complete, valid, self-contained 1024x1024 SVG graphic.`,
       `Type: ${params.kind.toUpperCase()}`,
@@ -363,20 +317,13 @@ export async function generateCustomVisualPng(params: {
       `4. Escape any & as &amp; inside SVG text.`,
     ].join('\n');
 
-    let response;
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [{ role: 'user', parts: [{ text: promptText }] }],
-      });
-    } catch {
-      response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
-        contents: [{ role: 'user', parts: [{ text: promptText }] }],
-      });
-    }
+    const rawSvgText = await groqChatCompletion({
+      userPrompt: promptText,
+      temperature: 0.45,
+      maxTokens: 2500,
+    });
 
-    const sanitizedSvg = sanitizeGeneratedSvg(response.text || '');
+    const sanitizedSvg = sanitizeGeneratedSvg(rawSvgText);
     if (sanitizedSvg) {
       const pngBuffer = renderSvgToPngBuffer(sanitizedSvg);
       if (pngBuffer.length > 512) {

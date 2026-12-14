@@ -174,7 +174,7 @@ export const DEPRECATED_LEGACY_VOICE_IDS = new Set([
 
 export interface RuntimeApiKeysConfig {
   elevenLabsApiKey?: string;
-  geminiApiKey?: string;
+  groqApiKey?: string;
   elevenLabsVoiceId?: string;
   savedVoiceIds?: SavedVoiceIdEntry[];
   migratedToHo2Voice?: boolean;
@@ -194,7 +194,7 @@ function normalizeVoicePresetOrId(raw: string): string {
 
 const INITIAL_ENV_RUNTIME_KEYS = {
   elevenLabsApiKey: process.env.ELEVENLABS_API_KEY,
-  geminiApiKey: process.env.GEMINI_API_KEY,
+  groqApiKey: process.env.GROQ_API_KEY,
   elevenLabsVoiceId: process.env.ELEVENLABS_VOICE_ID,
   elevenLabsFemaleVoiceId: process.env.ELEVENLABS_FEMALE_VOICE_ID,
 };
@@ -232,12 +232,12 @@ function syncRuntimeApiKeysToProcessEnv(keys: RuntimeApiKeysConfig): void {
     delete process.env.ELEVENLABS_API_KEY;
   }
 
-  if (keys.geminiApiKey) {
-    process.env.GEMINI_API_KEY = keys.geminiApiKey;
-  } else if (INITIAL_ENV_RUNTIME_KEYS.geminiApiKey !== undefined) {
-    process.env.GEMINI_API_KEY = INITIAL_ENV_RUNTIME_KEYS.geminiApiKey;
+  if (keys.groqApiKey) {
+    process.env.GROQ_API_KEY = keys.groqApiKey;
+  } else if (INITIAL_ENV_RUNTIME_KEYS.groqApiKey !== undefined) {
+    process.env.GROQ_API_KEY = INITIAL_ENV_RUNTIME_KEYS.groqApiKey;
   } else {
-    delete process.env.GEMINI_API_KEY;
+    delete process.env.GROQ_API_KEY;
   }
 
   if (keys.elevenLabsVoiceId) {
@@ -1513,9 +1513,9 @@ export const vipStore = {
           typeof stored?.elevenLabsApiKey === 'string' && stored.elevenLabsApiKey.trim()
             ? stored.elevenLabsApiKey.trim()
             : undefined,
-        geminiApiKey:
-          typeof stored?.geminiApiKey === 'string' && stored.geminiApiKey.trim()
-            ? stored.geminiApiKey.trim()
+        groqApiKey:
+          typeof stored?.groqApiKey === 'string' && stored.groqApiKey.trim()
+            ? stored.groqApiKey.trim()
             : undefined,
         elevenLabsVoiceId: resolvedVoiceId,
         savedVoiceIds: normalizedSaved,
@@ -1587,7 +1587,7 @@ export const vipStore = {
 
   setRuntimeApiKeys(patch: {
     elevenLabsApiKey?: string | null;
-    geminiApiKey?: string | null;
+    groqApiKey?: string | null;
     elevenLabsVoiceId?: string | null;
     voiceLabel?: string;
     addVoiceId?: string;
@@ -1643,12 +1643,12 @@ export const vipStore = {
         delete next.elevenLabsApiKey;
       }
     }
-    if (patch.geminiApiKey !== undefined) {
-      const cleanGem = String(patch.geminiApiKey || '').trim().replace(/^['"]|['"]$/g, '');
-      if (cleanGem) {
-        next.geminiApiKey = cleanGem;
+    if (patch.groqApiKey !== undefined) {
+      const cleanGroq = String(patch.groqApiKey || '').trim().replace(/^['"]|['"]$/g, '');
+      if (cleanGroq) {
+        next.groqApiKey = cleanGroq;
       } else {
-        delete next.geminiApiKey;
+        delete next.groqApiKey;
       }
     }
     if (patch.elevenLabsVoiceId !== undefined) {
@@ -1754,7 +1754,7 @@ export const vipStore = {
 
   async setRuntimeApiKeysAndPersist(patch: {
     elevenLabsApiKey?: string | null;
-    geminiApiKey?: string | null;
+    groqApiKey?: string | null;
     elevenLabsVoiceId?: string | null;
     voiceLabel?: string;
     addVoiceId?: string;

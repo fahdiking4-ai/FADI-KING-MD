@@ -28,11 +28,6 @@ import {
   normalizeBareJid,
   unwrapMessage,
 } from './jidHelper.ts';
-import {
-  isGeminiConfigured,
-  synthesizeAlternateMaleTts,
-  synthesizePakistaniFemaleTts,
-} from './geminiService.ts';
 import { logger } from './logger.ts';
 
 const execFileAsync = promisify(execFile);
@@ -1139,33 +1134,10 @@ export async function synthesizeTtsVoiceNote(
       }
     }
   } catch {
-    // Fall through cleanly to Gemini TTS
+    // Fall through cleanly to HTTP TTS fallback
   }
 
-  // Fallback to natural Pakistani female voice via Gemini 3.8 Flash TTS when ElevenLabs is unavailable
-  if (isGeminiConfigured()) {
-    const wavBuffer = await synthesizePakistaniFemaleTts(clean);
-    const hasFfmpeg = await isFfmpegAvailable();
-    if (hasFfmpeg) {
-      const voice = await convertAudioPartsToWhatsAppVoice([wavBuffer], 'wav');
-      return {
-        buffer: voice.buffer,
-        mimetype: 'audio/ogg; codecs=opus',
-        ptt: true,
-        lang: detectedLang,
-        seconds: voice.seconds,
-        waveform: voice.waveform,
-      };
-    }
-    return {
-      buffer: wavBuffer,
-      mimetype: 'audio/wav',
-      ptt: false,
-      lang: detectedLang,
-    };
-  }
-
-  // Real HTTP TTS fallback when GEMINI_API_KEY is not present
+  // Real HTTP TTS fallback when ElevenLabs is unavailable
   const fallbackLang = langHint || (/[\u0600-\u06FF]/.test(clean) ? 'ur' : 'en');
   const chunks = splitTtsChunks(clean, 180);
   const audioParts: Buffer[] = [];
@@ -2331,36 +2303,6 @@ export async function synthesizeTts2VoiceNote(
   const clean = rawText.trim().slice(0, 650);
   if (!clean) {
     throw new Error('Provide text or reply to a message for `.tts2`.');
-  }
-
-  const detectedLang = langHint || (/[\u0600-\u06FF]/.test(clean) ? 'ur' : 'en-GB');
-
-  if (isGeminiConfigured()) {
-    try {
-      const wavBuffer = await synthesizeAlternateMaleTts(clean);
-      const hasFfmpeg = await isFfmpegAvailable();
-      if (hasFfmpeg) {
-        const voice = await convertAudioPartsToWhatsAppVoice([wavBuffer], 'wav');
-        return {
-          buffer: voice.buffer,
-          mimetype: 'audio/ogg; codecs=opus',
-          ptt: true,
-          lang: detectedLang,
-          voiceLabel: 'Studio Male (Fenrir)',
-          seconds: voice.seconds,
-          waveform: voice.waveform,
-        };
-      }
-      return {
-        buffer: wavBuffer,
-        mimetype: 'audio/wav',
-        ptt: false,
-        lang: detectedLang,
-        voiceLabel: 'Studio Male (Fenrir)',
-      };
-    } catch {
-      // Fall through cleanly to pitch-shaped Google TTS fallback
-    }
   }
 
   const fallbackLang = langHint || (/[\u0600-\u06FF]/.test(clean) ? 'ur' : 'en-GB');

@@ -4,9 +4,8 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import ffmpegStatic from 'ffmpeg-static';
-import { GoogleGenAI } from '@google/genai';
 import { convertAudioPartsToWhatsAppVoice, isFfmpegAvailable } from './mediaHelper.ts';
-import { isGeminiConfigured, resolveGeminiApiKey } from './geminiService.ts';
+import { isGroqConfigured, transcribeAudioWithGroqWhisper } from './groqService.ts';
 import {
   DEFAULT_SINGLE_ELEVENLABS_VOICE_ID,
   DEPRECATED_LEGACY_VOICE_IDS,
@@ -31,8 +30,6 @@ export interface FemaleVoicePreset {
   label: string;
   description: string;
   elevenLabsId: string;
-  geminiVoice: 'Kore' | 'Zephyr';
-  geminiStyle: string;
 }
 
 const DEFAULT_PREMADE_ELEVENLABS_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL';
@@ -44,63 +41,42 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
     label: 'Aria / Sarah (Natural Warm Female)',
     description: 'Realistic warm expressive young woman voice',
     elevenLabsId: 'EXAVITQu4vr4xnSDxMaL',
-    geminiVoice: 'Kore',
-    geminiStyle:
-      'Warm, expressive, realistic young adult woman speaking naturally with subtle breath pauses, authentic conversational rhythm, and clear articulation',
   },
   {
     id: 'rachel',
     label: 'Alice (Clear Studio Female)',
     description: 'Smooth clear realistic female voice',
     elevenLabsId: 'Xb7hH8MSUJpSbSDYk0k2',
-    geminiVoice: 'Kore',
-    geminiStyle:
-      'Clear, composed, realistic adult woman speaking smoothly and confidently with natural everyday cadence',
   },
   {
     id: 'bella',
     label: 'Bella (Soft Expressive Female)',
     description: 'Soft affectionate warm female timbre',
     elevenLabsId: 'hpp4J3VqNfWAUOO0d1Us',
-    geminiVoice: 'Zephyr',
-    geminiStyle:
-      'Soft, warm, affectionate young woman speaking gently with relaxed conversational pacing and natural emotional expression',
   },
   {
     id: 'urdu',
     label: 'Hira / Lily (Pakistani Female / Urdu & English)',
     description: 'Natural expressive fluency in Urdu, Roman Urdu & English',
     elevenLabsId: 'pFZP5JQG7iQjIQuC4Bku',
-    geminiVoice: 'Kore',
-    geminiStyle:
-      'Warm, natural, expressive young Pakistani woman speaking Urdu, Roman Urdu, and English fluently with authentic Pakistani pronunciation and conversational cadence',
   },
   {
     id: 'soft',
     label: 'Matilda (Calm Soft-Spoken Female)',
     description: 'Calm, soothing, gentle female voice',
     elevenLabsId: 'XrExE9yKIg1WjnnlVkGX',
-    geminiVoice: 'Zephyr',
-    geminiStyle:
-      'Calm, soothing, soft-spoken woman with gentle intonation and relaxed unhurried rhythm',
   },
   {
     id: 'sweet',
     label: 'Jessica (Bright Cheerful Female)',
     description: 'Lively bright conversational female voice',
     elevenLabsId: 'cgSgspJ2msm6clMCkdW9',
-    geminiVoice: 'Zephyr',
-    geminiStyle:
-      'Cheerful, bright, lively young woman speaking warmly with friendly energy and natural conversational flow',
   },
   {
     id: 'laura',
     label: 'Laura (Expressive Sassy Female)',
     description: 'Young expressive lively female voice',
     elevenLabsId: 'FGY2WhTYpPnrIDTdsKH5',
-    geminiVoice: 'Zephyr',
-    geminiStyle:
-      'Lively, confident young adult woman speaking naturally with expressive social media style warmth',
   },
 ];
 
@@ -145,7 +121,7 @@ export interface VoiceDiagnosticState {
   status: VoiceDiagnosticStatus;
   requestedVoiceId: string;
   actualVoiceId: string;
-  actualProvider: 'elevenlabs' | 'gemini' | 'google_tts' | null;
+  actualProvider: 'elevenlabs' | 'google_tts' | null;
   fallbackTriggered: boolean;
   httpStatus: number | null;
   message: string;
@@ -446,11 +422,10 @@ export function maskApiKeyPreview(rawKey?: string): string {
 
 export function getVoiceConversionProviderSummary(): string {
   const hasEleven = isElevenLabsConfigured();
-  const hasGemini = isGeminiConfigured();
-  if (hasEleven && hasGemini) return 'ElevenLabs Speech-to-Speech (Primary) + Gemini AI Fallback';
+  const hasGroq = isGroqConfigured();
   if (hasEleven) return 'ElevenLabs Speech-to-Speech (eleven_multilingual_sts_v2)';
-  if (hasGemini) return 'Gemini AI Female Voice Pipeline (3.5-transcribe + 3.8-flash-tts)';
-  return 'Not Configured (Use .voicechg setkey <key> or set ELEVENLABS_API_KEY / GEMINI_API_KEY)';
+  if (hasGroq) return 'Groq Whisper + Standard TTS Fallback (Set ELEVENLABS_API_KEY for ElevenLabs Voice)';
+  return 'Not Configured (Use .voicechg setkey <key> or set ELEVENLABS_API_KEY)';
 }
 
 export function resolveFemalePreset(rawName?: string): {
@@ -765,93 +740,31 @@ async function convertViaElevenLabsSts(
   return { audioBuffer: out, ext: 'mp3', usedVoiceId };
 }
 
-function getGeminiVoiceClient(): GoogleGenAI {
-  const apiKey = resolveGeminiApiKey();
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-async function convertViaGeminiFemalePipeline(
-  mp3Buffer: Buffer,
-  mimeType: string,
-  preset: FemaleVoicePreset
-): Promise<{ audioBuffer: Buffer; ext: 'wav'; transcript: string }> {
-  const ai = getGeminiVoiceClient();
-
-  const audioPart = {
-    inlineData: {
-      mimeType: mimeType === 'audio/mp3' ? 'audio/mp3' : mimeType,
-      data: mp3Buffer.toString('base64'),
-    },
-  };
-  const promptPart = {
-    text: 'Transcribe the spoken words accurately verbatim in the original spoken language (English, Urdu, Roman Urdu, Hindi, or mixed). Preserve natural pauses and punctuation. Output only the spoken transcript with no labels or commentary.',
-  };
-
-  // 1. Transcribe spoken voice note cleanly (gemini-3.5-transcribe primary, gemini-2.5-flash fallback)
-  let transcript = '';
-  for (const model of ['gemini-3.5-transcribe', 'gemini-2.5-flash']) {
-    try {
-      const transcribeRes = await ai.models.generateContent({
-        model,
-        contents: {
-          parts: [audioPart, promptPart],
-        },
-      });
-      transcript = (transcribeRes.text || '').trim().slice(0, 1200);
-      if (transcript) break;
-    } catch (err) {
-      logger.warn('voicechg', `Gemini transcription (${model}) error: ${(err as Error).message}`);
-    }
-  }
-
-  if (!transcript) {
+async function synthesizeSpeechFallbackMp3(text: string): Promise<Buffer> {
+  const clean = text.trim().slice(0, 600);
+  if (!clean) {
     throw new Error('Could not recognize spoken words from that voice note.');
   }
-
-  // 2. Synthesize realistic female speech preserving natural conversational cadence via Gemini 3.8 TTS
-  const ttsRes = await ai.models.generateContent({
-    model: 'gemini-3.8-flash-tts',
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            text: transcript,
-            speechMetadata: {
-              style: preset.geminiStyle,
-            },
-          },
-        ],
-      },
-    ],
-    config: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: preset.geminiVoice },
-        },
-      },
+  const lang = /[\u0600-\u06FF]/.test(clean) ? 'ur' : 'en';
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
+    clean.slice(0, 180)
+  )}&tl=${encodeURIComponent(lang)}&client=tw-ob`;
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
     },
+    signal: AbortSignal.timeout(10_000),
   });
-
-  const base64Audio = ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-  if (!base64Audio) {
-    throw new Error('Female voice synthesis model did not return audio data.');
+  if (!res.ok) {
+    throw new Error(`Fallback TTS returned HTTP ${res.status}`);
   }
-
-  const wavBuffer = Buffer.from(base64Audio, 'base64');
-  if (wavBuffer.length === 0) {
-    throw new Error('Female voice synthesis returned empty WAV audio.');
+  const arr = await res.arrayBuffer();
+  const buf = Buffer.from(arr);
+  if (buf.length === 0) {
+    throw new Error('Fallback TTS returned empty audio.');
   }
-
-  return { audioBuffer: wavBuffer, ext: 'wav', transcript };
+  return buf;
 }
 
 export interface ConvertedFemaleVoiceResult {
@@ -860,7 +773,7 @@ export interface ConvertedFemaleVoiceResult {
   ptt: true;
   seconds: number;
   waveform: Uint8Array;
-  provider: 'elevenlabs' | 'gemini';
+  provider: 'elevenlabs' | 'google_tts';
   presetId: string;
   presetLabel: string;
   voiceIdUsed?: string;
@@ -884,10 +797,10 @@ export async function convertVoiceNoteToFemaleVoice(params: {
   await vipStore.refreshRuntimeApiKeysLive();
 
   const hasEleven = isElevenLabsConfigured();
-  const hasGemini = isGeminiConfigured();
-  if (!hasEleven && !hasGemini) {
+  const hasGroq = isGroqConfigured();
+  if (!hasEleven && !hasGroq) {
     throw new Error(
-      'Voice conversion API is not configured. Set ELEVENLABS_API_KEY (or GEMINI_API_KEY) in server environment variables.'
+      'Voice conversion API is not configured. Set ELEVENLABS_API_KEY in Admin Panel or environment variables.'
     );
   }
 
@@ -903,8 +816,8 @@ export async function convertVoiceNoteToFemaleVoice(params: {
   const normalized = await normalizeInputAudioToMp3(params.audioBuffer, params.inputMimeType);
 
   let rawOutputBuffer: Buffer | null = null;
-  let rawOutputExt: 'mp3' | 'wav' = 'mp3';
-  let provider: 'elevenlabs' | 'gemini' = 'elevenlabs';
+  const rawOutputExt: 'mp3' | 'wav' = 'mp3';
+  let provider: 'elevenlabs' | 'google_tts' = 'elevenlabs';
   let usedVoiceId: string = targetElevenLabsVoiceId;
   let fallbackReason: string | undefined;
   let transcript: string | undefined;
@@ -914,28 +827,23 @@ export async function convertVoiceNoteToFemaleVoice(params: {
     try {
       const sts = await convertViaElevenLabsSts(normalized.buffer, targetElevenLabsVoiceId);
       rawOutputBuffer = sts.audioBuffer;
-      rawOutputExt = sts.ext;
       provider = 'elevenlabs';
       usedVoiceId = sts.usedVoiceId;
       fallbackReason = sts.fallbackReason;
     } catch (err) {
       primaryError = err as Error;
-      logger.warn('voicechg', `ElevenLabs STS failed, checking fallback: ${primaryError.message}`);
+      logger.warn('voicechg', `ElevenLabs STS failed: ${primaryError.message}`);
     }
   }
 
-  if (!rawOutputBuffer && hasGemini) {
-    const geminiOut = await convertViaGeminiFemalePipeline(
-      normalized.buffer,
-      normalized.mimeType,
-      preset
-    );
-    rawOutputBuffer = geminiOut.audioBuffer;
-    rawOutputExt = geminiOut.ext;
-    provider = 'gemini';
-    usedVoiceId = preset.geminiVoice;
-    fallbackReason = primaryError?.message;
-    transcript = geminiOut.transcript;
+  if (!rawOutputBuffer && hasGroq) {
+    transcript = await transcribeAudioWithGroqWhisper(normalized.buffer, normalized.mimeType);
+    if (transcript) {
+      rawOutputBuffer = await synthesizeSpeechFallbackMp3(transcript);
+      provider = 'google_tts';
+      usedVoiceId = 'google_tts';
+      fallbackReason = primaryError?.message;
+    }
   }
 
   if (!rawOutputBuffer) {

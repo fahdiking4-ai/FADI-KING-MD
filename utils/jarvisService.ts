@@ -1,5 +1,9 @@
-import { GoogleGenAI } from '@google/genai';
-import { isGeminiConfigured, resolveGeminiApiKey, synthesizePakistaniFemaleTts } from './geminiService.ts';
+import {
+  groqChatCompletion,
+  isGroqConfigured,
+  resolveGroqApiKey,
+  transcribeAudioWithGroqWhisper,
+} from './groqService.ts';
 import {
   extractContextInfo,
   getBotJids,
@@ -44,7 +48,7 @@ export function sanitizePersonaText(rawText: string): string {
   out = out
     .replace(/\bjarvis(?:\s+(?:female\s+)?ai)?\b/gi, 'فادی کنگ ڈیجیٹل اسسٹنٹ')
     .replace(/جاروس(?:\s*اے\s*آئی)?/g, 'فادی کنگ ڈیجیٹل اسسٹنٹ')
-    .replace(/\b(?:gemini|chatgpt|gpt-?\d*|openai|claude|anthropic|google\s+ai)\b/gi, 'فادی کنگ ڈیجیٹل اسسٹنٹ');
+    .replace(/\b(?:gemini|groq|llama(?:\s*-?\s*\d+(?:\.\d+)?)?|chatgpt|gpt-?\d*|openai|claude|anthropic|google\s+ai)\b/gi, 'فادی کنگ ڈیجیٹل اسسٹنٹ');
   // Remove any accidental partial promo block so appendFadiKingPromo appends one clean canonical block
   out = out
     .replace(/یہ سروس فادی کنگ کی طرف سے پیش کی گئی تھی[\s\S]*$/m, '')
@@ -100,9 +104,9 @@ export function resolveJarvisVoiceId(): string {
 }
 
 export function getJarvisStatusSummary(): {
-  geminiReady: boolean;
-  geminiPreview: string;
-  geminiSource: 'database' | 'env' | 'none';
+  groqReady: boolean;
+  groqPreview: string;
+  groqSource: 'database' | 'env' | 'none';
   elevenLabsReady: boolean;
   voiceId: string;
   voiceIdSource: 'database' | 'env' | 'default';
@@ -113,19 +117,17 @@ export function getJarvisStatusSummary(): {
   const dbKeys = vipStore.getRuntimeApiKeys();
   const initialEnv = getInitialEnvRuntimeKeys();
   const elKey = resolveElevenLabsApiKey();
-  let gemKey = '';
-  if (isGeminiConfigured()) {
+  let groqKey = '';
+  if (isGroqConfigured()) {
     try {
-      gemKey = resolveGeminiApiKey();
+      groqKey = resolveGroqApiKey();
     } catch {
-      gemKey = '';
+      groqKey = '';
     }
   }
 
-  const hasEnvGem = Boolean(
-    (initialEnv.geminiApiKey || process.env.GEMINI_API_KEY || '').trim() &&
-      (initialEnv.geminiApiKey || process.env.GEMINI_API_KEY || '').trim() !== 'MY_GEMINI_API_KEY'
-  );
+  const rawEnvGroq = (initialEnv.groqApiKey || process.env.GROQ_API_KEY || '').trim();
+  const hasEnvGroq = Boolean(rawEnvGroq && rawEnvGroq !== 'MY_GROQ_API_KEY' && !rawEnvGroq.startsWith('MY_'));
   const hasEnvEl = Boolean(
     (initialEnv.elevenLabsApiKey || process.env.ELEVENLABS_API_KEY || '').trim().length >= 10
   );
@@ -136,9 +138,9 @@ export function getJarvisStatusSummary(): {
       !DEPRECATED_LEGACY_VOICE_IDS.has(String(initialEnv.elevenLabsFemaleVoiceId).trim()));
 
   return {
-    geminiReady: Boolean(gemKey),
-    geminiPreview: gemKey ? maskApiKeyPreview(gemKey) : 'Not Set',
-    geminiSource: dbKeys.geminiApiKey ? 'database' : hasEnvGem ? 'env' : 'none',
+    groqReady: Boolean(groqKey),
+    groqPreview: groqKey ? maskApiKeyPreview(groqKey) : 'Not Set',
+    groqSource: dbKeys.groqApiKey ? 'database' : hasEnvGroq ? 'env' : 'none',
     elevenLabsReady: Boolean(elKey),
     voiceId: resolveJarvisVoiceId(),
     voiceIdSource: isValidElevenLabsVoiceId(dbKeys.elevenLabsVoiceId)
@@ -232,37 +234,28 @@ export interface JarvisReplyOptions {
   isGroup?: boolean;
 }
 
-function normalizeGeminiAudioMimeType(rawMime?: string): string {
-  const base = String(rawMime || '')
-    .split(';')[0]
-    .trim()
-    .toLowerCase();
-  if (!base || base === 'application/octet-stream') return 'audio/ogg';
-  if (base === 'audio/m4a' || base === 'audio/x-m4a') return 'audio/mp4';
-  if (base === 'audio/opus') return 'audio/ogg';
-  if (base.startsWith('audio/')) return base;
-  return 'audio/ogg';
-}
-
 export async function generateJarvisReply(
   userMessage: string,
   opts: JarvisReplyOptions = {}
 ): Promise<string> {
   await vipStore.refreshRuntimeApiKeysLive();
-  const apiKey = resolveGeminiApiKey();
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
 
   const senderName = (opts.senderName || 'Friend').trim() || 'Friend';
   const prompt = userMessage.trim().slice(0, 2200);
   const hasAudio = Boolean(opts.audioBuffer && opts.audioBuffer.length > 0);
   const hasImage = Boolean(opts.imageBuffer && opts.imageBuffer.length > 0);
+
+  let spokenTranscript = '';
+  if (hasAudio && opts.audioBuffer) {
+    spokenTranscript = (
+      await transcribeAudioWithGroqWhisper(opts.audioBuffer, opts.audioMimeType)
+    )
+      .trim()
+      .slice(0, 2200);
+    if (!spokenTranscript && !prompt) {
+      return 'معذرت، آپ کی وائس نوٹ صاف سنائی نہیں دی۔ براہِ کرم دوبارہ واضح آواز میں بھیجیں۔';
+    }
+  }
 
   const contextSections: string[] = [];
   if (opts.recentContext?.trim()) {
@@ -271,83 +264,49 @@ export async function generateJarvisReply(
   if (opts.quotedText?.trim()) {
     contextSections.push(`Quoted message:\n"${opts.quotedText.trim().slice(0, 700)}"`);
   }
+
   if (hasAudio) {
-    contextSections.push(
-      prompt
-        ? `${senderName} sent an audio/voice note with this note: "${prompt}". Listen carefully to the attached voice note, understand what they said, and answer naturally in the exact same language they spoke.`
-        : `${senderName} sent a voice note. Listen directly to what they said in the attached audio, understand their question or message, and reply naturally and briefly in the exact same language they spoke.`
-    );
+    if (spokenTranscript && prompt) {
+      contextSections.push(
+        `${senderName} sent a voice note with caption "${prompt}". Transcribed voice note: "${spokenTranscript}". Answer naturally in the exact same language they spoke.`
+      );
+    } else if (spokenTranscript) {
+      contextSections.push(
+        `${senderName} sent a voice note saying: "${spokenTranscript}". Reply naturally and briefly in the exact same language they spoke.`
+      );
+    } else {
+      contextSections.push(`${senderName} said: ${prompt}`);
+    }
   } else {
     contextSections.push(
       prompt
         ? `${senderName} said: ${prompt}`
         : hasImage
-          ? `${senderName} shared an image. Explain or respond helpfully in Pakistani Urdu.`
+          ? `${senderName} shared an image without text. Politely ask in casual Pakistani Urdu what they want help with regarding the image.`
           : `${senderName} sent a message. Greet them warmly in Pakistani Urdu and ask how you can help.`
     );
   }
 
-  const parts: Array<
-    { text: string } | { inlineData: { mimeType: string; data: string } }
-  > = [];
-  if (hasAudio && opts.audioBuffer) {
-    parts.push({
-      inlineData: {
-        mimeType: normalizeGeminiAudioMimeType(opts.audioMimeType),
-        data: opts.audioBuffer.toString('base64'),
-      },
-    });
-  }
-  if (hasImage && opts.imageBuffer) {
-    parts.push({
-      inlineData: {
-        mimeType: opts.imageMimeType || 'image/jpeg',
-        data: opts.imageBuffer.toString('base64'),
-      },
-    });
-  }
-  parts.push({ text: contextSections.join('\n\n') });
-
   const languageRule = hasAudio
-    ? 'SAME-LANGUAGE VOICE REPLY RULE: Understand the spoken voice note directly from the audio. Reply naturally, politely, and warmly in the EXACT SAME language and script style the user spoke in the voice note (if Urdu/Hindi use simple conversational Urdu script; if English use natural casual English; if another language use that language).'
+    ? 'SAME-LANGUAGE VOICE REPLY RULE: Understand the spoken voice note transcript. Reply naturally, politely, and warmly in the EXACT SAME language and script style the user spoke (if Urdu/Hindi use simple conversational Urdu script; if English use natural casual English; if another language use that language).'
     : 'FRIENDLY CASUAL PAKISTANI URDU: Speak in a warm, relaxed, friendly everyday Pakistani Urdu tone—just like a real person chatting comfortably on WhatsApp. Use simple everyday Urdu script by default, or natural casual Roman Urdu if the user writes in Roman Urdu. Avoid stiff, formal, or bookish Urdu.';
 
   const systemInstruction = [
     'You are the friendly official WhatsApp assistant created by Fadi King (فادی کنگ).',
-    'STRICT IDENTITY RULE: Never mention or use the name "Jarvis", "Gemini", "ChatGPT", "Claude", or any AI model/persona name. If asked who made you, casually say that Fadi King made you.',
+    'STRICT IDENTITY RULE: Never mention or use the name "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model/persona name. If asked who made you, casually say that Fadi King made you.',
     languageRule,
     'CONCISE & ULTRA-SHORT: Keep every reply ultra-short, direct, and to the point (1-2 brief sentences, ideally under 25 words for normal chat). Never write long paragraphs, robotic intros, or unnecessary details unless the user explicitly asks for a detailed explanation.',
     'NO REPETITIVE PROMO: Do NOT attach ads, store links, bot links, or developer phone numbers to normal everyday replies. Only mention Fadi King’s store (https://fadi-king-store11.vercel.app/), bot (https://fadi-king-md-production.up.railway.app), or WhatsApp (+92 306 5001442) if the user specifically asks for tools, apps, a bot, website help, or Fadi King’s contact.',
     'VOICE-FRIENDLY STYLE: Avoid markdown (*, _, `), bullet lists, and heavy emojis so your answer works naturally as both a short chat reply and a short WhatsApp voice note.',
   ].join(' ');
 
-  const callModel = async (model: string) =>
-    ai.models.generateContent({
-      model,
-      contents: [{ role: 'user', parts }],
-      config: { systemInstruction },
-    });
+  const rawReply = await groqChatCompletion({
+    systemInstruction,
+    userPrompt: contextSections.join('\n\n'),
+    maxTokens: 320,
+    temperature: 0.7,
+  });
 
-  let response;
-  try {
-    response = await callModel('gemini-4-hydrogen');
-  } catch (primaryErr) {
-    const primaryMsg = String((primaryErr as Error)?.message || primaryErr || '');
-    logger.warn('assistant', `Primary Gemini call failed (${primaryMsg}); trying lite fallback`);
-    try {
-      response = await callModel('gemini-3.5-flash-lite');
-    } catch (fallbackErr) {
-      const msg = String((fallbackErr as Error)?.message || fallbackErr || '');
-      if (/503|429|UNAVAILABLE|high demand|overloaded|timed out/i.test(msg)) {
-        await new Promise((r) => setTimeout(r, 1500));
-        response = await callModel('gemini-3.5-flash-lite');
-      } else {
-        throw fallbackErr;
-      }
-    }
-  }
-
-  const rawReply = (response.text || '').trim();
   const text = sanitizePersonaText(rawReply);
   if (!text) {
     throw new Error('Assistant returned an empty reply.');
@@ -365,7 +324,7 @@ export interface JarvisVoiceResult {
   ptt: boolean;
   seconds?: number;
   waveform?: Uint8Array;
-  provider: 'elevenlabs' | 'gemini';
+  provider: 'elevenlabs';
   voiceId: string;
   fallbackTriggered?: boolean;
   voiceErrorReason?: string;
@@ -410,7 +369,7 @@ export async function synthesizeJarvisFemaleVoice(
 
   let rawAudioBuffer: Buffer | null = null;
   let audioExt: 'mp3' | 'wav' = 'mp3';
-  let usedProvider: 'elevenlabs' | 'gemini' = 'elevenlabs';
+  const usedProvider: 'elevenlabs' = 'elevenlabs';
   let usedVoiceId = preferredVoiceId;
   let fallbackTriggered = false;
   let elevenErrorMessage = '';
@@ -445,7 +404,6 @@ export async function synthesizeJarvisFemaleVoice(
         if (buf.length > 0) {
           rawAudioBuffer = buf;
           audioExt = 'mp3';
-          usedProvider = 'elevenlabs';
           recordVoiceDiagnostic({
             status: fallbackTriggered && elevenStatus ? elevenStatus : 'ok',
             requestedVoiceId: preferredVoiceId,
@@ -473,33 +431,6 @@ export async function synthesizeJarvisFemaleVoice(
   } else {
     elevenStatus = 'missing_key';
     elevenErrorMessage = 'ELEVENLABS_API_KEY is not configured.';
-  }
-
-  // Fallback to Gemini realistic female TTS if ElevenLabs failed or key is missing
-  if (!rawAudioBuffer && isGeminiConfigured()) {
-    try {
-      const wavBuf = await synthesizePakistaniFemaleTts(speechText);
-      if (wavBuf.length > 0) {
-        rawAudioBuffer = wavBuf;
-        audioExt = 'wav';
-        usedProvider = 'gemini';
-        usedVoiceId = 'Kore';
-        fallbackTriggered = true;
-        recordVoiceDiagnostic({
-          status: elevenStatus || 'missing_key',
-          requestedVoiceId: preferredVoiceId,
-          actualVoiceId: 'Kore',
-          actualProvider: 'gemini',
-          fallbackTriggered: true,
-          httpStatus: elevenHttpStatus,
-          message:
-            elevenErrorMessage ||
-            `ELEVENLABS_API_KEY not set — falling back to Gemini female voice (Kore) instead of ${preferredVoiceId}.`,
-        });
-      }
-    } catch (gemTtsErr) {
-      logger.warn('assistant', `Gemini female TTS fallback failed: ${(gemTtsErr as Error).message}`);
-    }
   }
 
   if (!rawAudioBuffer) {

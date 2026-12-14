@@ -101,7 +101,7 @@ export function BotAiSettingsSection({
   const [togglingGroupId, setTogglingGroupId] = useState<string | null>(null);
   const [newGroupJid, setNewGroupJid] = useState('');
 
-  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [groqApiKey, setGroqApiKey] = useState('');
   const [elevenLabsApiKey, setElevenLabsApiKey] = useState('');
   const [elevenLabsVoiceId, setElevenLabsVoiceId] = useState(
     () => liveAiSettings?.elevenLabsVoiceId || ''
@@ -111,7 +111,7 @@ export function BotAiSettingsSection({
   const [editingVoiceOriginalId, setEditingVoiceOriginalId] = useState<string | null>(null);
   const [editingVoiceIdValue, setEditingVoiceIdValue] = useState('');
   const [editingVoiceLabelValue, setEditingVoiceLabelValue] = useState('');
-  const [showGemini, setShowGemini] = useState(false);
+  const [showGroq, setShowGroq] = useState(false);
   const [showElevenLabs, setShowElevenLabs] = useState(false);
   const voiceInputDirtyRef = useRef(false);
 
@@ -239,8 +239,8 @@ export function BotAiSettingsSection({
           settings?.ibAssistantEnabled ?? Boolean(config?.ibAssistantEnabled),
       };
 
-      if (geminiApiKey.trim()) {
-        payload.geminiApiKey = geminiApiKey.trim();
+      if (groqApiKey.trim()) {
+        payload.groqApiKey = groqApiKey.trim();
       }
       if (elevenLabsApiKey.trim()) {
         payload.elevenLabsApiKey = elevenLabsApiKey.trim();
@@ -255,7 +255,7 @@ export function BotAiSettingsSection({
       );
       if (ok) {
         voiceInputDirtyRef.current = false;
-        setGeminiApiKey('');
+        setGroqApiKey('');
         setElevenLabsApiKey('');
       }
     } finally {
@@ -410,7 +410,7 @@ export function BotAiSettingsSection({
   }
 
   async function handleClearOverride(
-    field: 'clearGeminiApiKey' | 'clearElevenLabsApiKey' | 'clearElevenLabsVoiceId',
+    field: 'clearGroqApiKey' | 'clearElevenLabsApiKey' | 'clearElevenLabsVoiceId',
     label: string
   ) {
     setSaving(true);
@@ -522,7 +522,7 @@ export function BotAiSettingsSection({
               Fadi King Digital Assistant &amp; AI Settings
             </h2>
             <p className="text-xs text-[#9E97C2] mt-0.5 max-w-2xl">
-              Manage <span className="font-mono text-[#D5D0ED]">GEMINI_API_KEY</span>,{' '}
+              Manage <span className="font-mono text-[#D5D0ED]">GROQ_API_KEY</span>,{' '}
               <span className="font-mono text-[#D5D0ED]">ELEVENLABS_API_KEY</span>,{' '}
               <span className="font-mono text-[#D5D0ED]">ELEVENLABS_VOICE_ID</span>, strict
               text/voice output modes, and chat/group activation scope directly from the Admin
@@ -773,59 +773,59 @@ export function BotAiSettingsSection({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* GEMINI_API_KEY */}
+          {/* GROQ_API_KEY */}
           <div className="rounded-xl bg-[#0A0714]/80 border border-white/[0.08] p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <label
-                htmlFor="admin-gemini-api-key"
+                htmlFor="admin-groq-api-key"
                 className="text-xs font-mono font-semibold text-[#DDD6FE]"
               >
-                GEMINI_API_KEY
+                GROQ_API_KEY
               </label>
               <span
                 className={`text-[10px] font-mono px-2 py-0.5 rounded-md ${
-                  settings?.geminiConfigured
+                  settings?.groqConfigured
                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                     : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
                 }`}
               >
-                {settings?.geminiConfigured
-                  ? `ACTIVE (${settings.geminiPreview || 'configured'})`
+                {settings?.groqConfigured
+                  ? `ACTIVE (${settings.groqPreview || 'configured'})`
                   : 'MISSING'}
               </span>
             </div>
 
             <div className="relative">
               <input
-                id="admin-gemini-api-key"
-                type={showGemini ? 'text' : 'password'}
+                id="admin-groq-api-key"
+                type={showGroq ? 'text' : 'password'}
                 autoComplete="off"
-                value={geminiApiKey}
-                onChange={(e) => setGeminiApiKey(e.target.value)}
+                value={groqApiKey}
+                onChange={(e) => setGroqApiKey(e.target.value)}
                 placeholder={
-                  settings?.geminiConfigured
-                    ? 'Enter new Gemini key to replace...'
-                    : 'Paste AIza... Gemini API key'
+                  settings?.groqConfigured
+                    ? 'Enter new Groq key to replace...'
+                    : 'Paste gsk_... Groq API key'
                 }
                 className="w-full pr-10 pl-3.5 py-2.5 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
               />
               <button
                 type="button"
-                onClick={() => setShowGemini((v) => !v)}
-                aria-label={showGemini ? 'Hide Gemini API Key' : 'Show Gemini API Key'}
+                onClick={() => setShowGroq((v) => !v)}
+                aria-label={showGroq ? 'Hide Groq API Key' : 'Show Groq API Key'}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9E97C2] hover:text-white cursor-pointer"
               >
-                {showGemini ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {showGroq ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
 
             <div className="flex items-center justify-between gap-2 text-[11px] text-[#8B84AD]">
-              <span>{formatSourceLabel(settings?.geminiSource || 'none')}</span>
-              {settings?.geminiSource === 'database' && (
+              <span>{formatSourceLabel(settings?.groqSource || 'none')}</span>
+              {settings?.groqSource === 'database' && (
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => void handleClearOverride('clearGeminiApiKey', 'GEMINI_API_KEY')}
+                  onClick={() => void handleClearOverride('clearGroqApiKey', 'GROQ_API_KEY')}
                   className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
                 >
                   <RotateCcw className="w-3 h-3" />

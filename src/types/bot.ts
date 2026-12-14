@@ -33,7 +33,7 @@ export interface VoiceDiagnosticView {
   status: VoiceDiagnosticStatus;
   requestedVoiceId: string;
   actualVoiceId: string;
-  actualProvider: 'elevenlabs' | 'gemini' | 'google_tts' | null;
+  actualProvider: 'elevenlabs' | 'google_tts' | null;
   fallbackTriggered: boolean;
   httpStatus: number | null;
   message: string;
@@ -55,9 +55,9 @@ export interface PresetVoiceOption {
 }
 
 export interface AdminAiSettingsView {
-  geminiConfigured: boolean;
-  geminiPreview: string | null;
-  geminiSource: KeyConfigSource;
+  groqConfigured: boolean;
+  groqPreview: string | null;
+  groqSource: KeyConfigSource;
   elevenLabsConfigured: boolean;
   elevenLabsPreview: string | null;
   elevenLabsSource: KeyConfigSource;

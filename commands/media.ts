@@ -65,9 +65,9 @@ import {
   generateGroupSummary,
   generatePlayfulRoast,
   generatePoetryReply,
-  isGeminiConfigured,
-  resolveGeminiApiKey,
-} from '../utils/geminiService.ts';
+  isGroqConfigured,
+  resolveGroqApiKey,
+} from '../utils/groqService.ts';
 import {
   downloadSocialMedia,
   downloadYouTubePlayAudio,
@@ -2149,7 +2149,7 @@ export const mediaCommands: BotCommand[] = [
       ];
 
       let roastLine = pickNextFallbackRoast(roastTemplates, targetName);
-      if (isGeminiConfigured()) {
+      if (isGroqConfigured()) {
         try {
           const aiRoast = await Promise.race([
             generatePlayfulRoast(targetName),
@@ -2438,50 +2438,50 @@ export const mediaCommands: BotCommand[] = [
 
         if (tokens.length === 0 || firstTok === 'status' || firstTok === 'info') {
           const elPreview = isElevenLabsConfigured() ? maskApiKeyPreview(resolveElevenLabsApiKey()) : 'Not Set';
-          let gemPreview = 'Not Set';
-          if (isGeminiConfigured()) {
+          let groqPreview = 'Not Set';
+          if (isGroqConfigured()) {
             try {
-              gemPreview = maskApiKeyPreview(resolveGeminiApiKey());
+              groqPreview = maskApiKeyPreview(resolveGroqApiKey());
             } catch {
-              gemPreview = 'Configured';
+              groqPreview = 'Configured';
             }
           }
           const msg = [
             `🔑 *AI Voice & Bot API Keys*`,
             `• ElevenLabs Key: \`${elPreview}\``,
-            `• Gemini Key: \`${gemPreview}\``,
+            `• Groq Key: \`${groqPreview}\``,
             `• Voice Engine: ${getVoiceConversionProviderSummary()}`,
             ``,
-            `Update keys: \`${ctx.prefix}voicechg setkey <ELEVENLABS_OR_GEMINI_KEY> [SECOND_KEY]\``,
+            `Update keys: \`${ctx.prefix}voicechg setkey <ELEVENLABS_OR_GROQ_KEY> [SECOND_KEY]\``,
           ].join('\n');
           await ctx.reply(msg);
           return msg;
         }
 
         if (firstTok === 'clear' || firstTok === 'reset') {
-          vipStore.setRuntimeApiKeys({ elevenLabsApiKey: null, geminiApiKey: null });
+          vipStore.setRuntimeApiKeys({ elevenLabsApiKey: null, groqApiKey: null });
           const msg = `🔑 Cleared DB-saved API keys.\n• Active Engine: ${getVoiceConversionProviderSummary()}`;
           await ctx.reply(msg);
           return msg;
         }
 
-        const patch: { elevenLabsApiKey?: string; geminiApiKey?: string } = {};
+        const patch: { elevenLabsApiKey?: string; groqApiKey?: string } = {};
         const unknown: string[] = [];
         for (const tok of tokens) {
           if (tok.startsWith('sk_') && tok.length >= 20) {
             patch.elevenLabsApiKey = tok;
-          } else if ((tok.startsWith('AQ.') || tok.startsWith('AIza')) && tok.length >= 20) {
-            patch.geminiApiKey = tok;
+          } else if (tok.startsWith('gsk_') && tok.length >= 20) {
+            patch.groqApiKey = tok;
           } else {
             unknown.push(tok.slice(0, 8));
           }
         }
 
-        if (!patch.elevenLabsApiKey && !patch.geminiApiKey) {
+        if (!patch.elevenLabsApiKey && !patch.groqApiKey) {
           const msg = [
             `❌ Unrecognized API key format.`,
             `• ElevenLabs keys start with \`sk_...\``,
-            `• Gemini keys start with \`AQ....\` or \`AIza...\``,
+            `• Groq keys start with \`gsk_...\``,
             `Usage: \`${ctx.prefix}voicechg setkey <key1> [key2]\``,
           ].join('\n');
           await ctx.reply(msg);
@@ -2493,8 +2493,8 @@ export const mediaCommands: BotCommand[] = [
         if (patch.elevenLabsApiKey) {
           updatedLines.push(`• ElevenLabs: \`${maskApiKeyPreview(patch.elevenLabsApiKey)}\``);
         }
-        if (patch.geminiApiKey) {
-          updatedLines.push(`• Gemini AI: \`${maskApiKeyPreview(patch.geminiApiKey)}\``);
+        if (patch.groqApiKey) {
+          updatedLines.push(`• Groq AI: \`${maskApiKeyPreview(patch.groqApiKey)}\``);
         }
         if (unknown.length > 0) {
           updatedLines.push(`• Ignored unrecognized token(s): ${unknown.length}`);
@@ -2793,50 +2793,50 @@ export const mediaCommands: BotCommand[] = [
 
       if (tokens.length === 0 || firstTok === 'status' || firstTok === 'info') {
         const elPreview = isElevenLabsConfigured() ? maskApiKeyPreview(resolveElevenLabsApiKey()) : 'Not Set';
-        let gemPreview = 'Not Set';
-        if (isGeminiConfigured()) {
+        let groqPreview = 'Not Set';
+        if (isGroqConfigured()) {
           try {
-            gemPreview = maskApiKeyPreview(resolveGeminiApiKey());
+            groqPreview = maskApiKeyPreview(resolveGroqApiKey());
           } catch {
-            gemPreview = 'Configured';
+            groqPreview = 'Configured';
           }
         }
         const msg = [
           `🔑 *AI Voice & Bot API Keys*`,
           `• ElevenLabs Key: \`${elPreview}\``,
-          `• Gemini Key: \`${gemPreview}\``,
+          `• Groq Key: \`${groqPreview}\``,
           `• Voice Engine: ${getVoiceConversionProviderSummary()}`,
           ``,
-          `Save keys: \`${ctx.prefix}setkey <ELEVENLABS_OR_GEMINI_KEY> [SECOND_KEY]\``,
+          `Save keys: \`${ctx.prefix}setkey <ELEVENLABS_OR_GROQ_KEY> [SECOND_KEY]\``,
         ].join('\n');
         await ctx.reply(msg);
         return msg;
       }
 
       if (firstTok === 'clear' || firstTok === 'reset') {
-        vipStore.setRuntimeApiKeys({ elevenLabsApiKey: null, geminiApiKey: null });
+        vipStore.setRuntimeApiKeys({ elevenLabsApiKey: null, groqApiKey: null });
         const msg = `🔑 Cleared DB-saved API keys.\n• Active Engine: ${getVoiceConversionProviderSummary()}`;
         await ctx.reply(msg);
         return msg;
       }
 
-      const patch: { elevenLabsApiKey?: string; geminiApiKey?: string } = {};
+      const patch: { elevenLabsApiKey?: string; groqApiKey?: string } = {};
       const unknown: string[] = [];
       for (const tok of tokens) {
         if (tok.startsWith('sk_') && tok.length >= 20) {
           patch.elevenLabsApiKey = tok;
-        } else if ((tok.startsWith('AQ.') || tok.startsWith('AIza')) && tok.length >= 20) {
-          patch.geminiApiKey = tok;
+        } else if (tok.startsWith('gsk_') && tok.length >= 20) {
+          patch.groqApiKey = tok;
         } else {
           unknown.push(tok.slice(0, 8));
         }
       }
 
-      if (!patch.elevenLabsApiKey && !patch.geminiApiKey) {
+      if (!patch.elevenLabsApiKey && !patch.groqApiKey) {
         const msg = [
           `❌ Unrecognized API key format.`,
           `• ElevenLabs keys start with \`sk_...\``,
-          `• Gemini keys start with \`AQ....\` or \`AIza...\``,
+          `• Groq keys start with \`gsk_...\``,
           `Usage: \`${ctx.prefix}setkey <key1> [key2]\``,
         ].join('\n');
         await ctx.reply(msg);
@@ -2848,8 +2848,8 @@ export const mediaCommands: BotCommand[] = [
       if (patch.elevenLabsApiKey) {
         updatedLines.push(`• ElevenLabs: \`${maskApiKeyPreview(patch.elevenLabsApiKey)}\``);
       }
-      if (patch.geminiApiKey) {
-        updatedLines.push(`• Gemini AI: \`${maskApiKeyPreview(patch.geminiApiKey)}\``);
+      if (patch.groqApiKey) {
+        updatedLines.push(`• Groq AI: \`${maskApiKeyPreview(patch.groqApiKey)}\``);
       }
       if (unknown.length > 0) {
         updatedLines.push(`• Ignored unrecognized token(s): ${unknown.length}`);

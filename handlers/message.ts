@@ -2,7 +2,7 @@ import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import { loadConfig, normalizePhone } from '../config/bot.config.ts';
 import { findCommand } from '../commands/index.ts';
 import type { CommandContext } from '../commands/types.ts';
-import { isGeminiConfigured } from '../utils/geminiService.ts';
+import { isGroqConfigured } from '../utils/groqService.ts';
 import {
   appendFadiKingPromoIfRelevant,
   generateJarvisReply,
@@ -204,7 +204,7 @@ const ownerDeniedNoticeCooldown = new Map<string, number>();
 const autoReactChatCooldown = new Map<string, number>();
 const assistantChatCooldown = new Map<string, number>();
 const assistantInFlightChats = new Set<string>();
-let lastMissingGeminiWarnAt = 0;
+let lastMissingGroqWarnAt = 0;
 
 function rememberAiBotSentMsgId(id: string | undefined | null): void {
   if (!id) return;
@@ -789,10 +789,10 @@ export async function handleIncomingMessage(
 
       await vipStore.refreshRuntimeApiKeysLive();
 
-      if (!isGeminiConfigured()) {
-        if (now - lastMissingGeminiWarnAt >= 60_000) {
-          lastMissingGeminiWarnAt = now;
-          logger.warn('assistant', `Assistant is activated in ${chatId} but GEMINI_API_KEY is not configured.`);
+      if (!isGroqConfigured()) {
+        if (now - lastMissingGroqWarnAt >= 60_000) {
+          lastMissingGroqWarnAt = now;
+          logger.warn('assistant', `Assistant is activated in ${chatId} but GROQ_API_KEY is not configured.`);
         }
         return;
       }
