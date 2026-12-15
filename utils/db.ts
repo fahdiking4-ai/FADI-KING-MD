@@ -1,10 +1,23 @@
 import fs from 'fs';
 import path from 'path';
 import tls from 'tls';
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'module';
 import { MongoClient, type Collection } from 'mongodb';
 import { Pool } from 'pg';
 import { logger } from './logger.ts';
+
+const runtimeRequire = createRequire(import.meta.url);
+
+interface SqlitePreparedStmt {
+  get: (...params: unknown[]) => unknown;
+  all: (...params: unknown[]) => unknown[];
+  run: (...params: unknown[]) => unknown;
+}
+
+interface SqliteCompatDb {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => SqlitePreparedStmt;
+}
 
 function isWritableDir(dirPath: string): boolean {
   try {
@@ -72,7 +85,7 @@ interface FkmdStoreDoc {
   updated_at: Date;
 }
 
-let sqliteDb: DatabaseSync | null = null;
+let sqliteDb: SqliteCompatDb | null = null;
 let pgPool: Pool | null = null;
 let pgReady = false;
 let mongoClient: MongoClient | null = null;
@@ -176,22 +189,152 @@ async function connectMongoWithFallback(mongoUri: string): Promise<MongoClient> 
   }
 }
 
-function getSqliteDb(): DatabaseSync {
+function createJsonFallbackDb(dataDir: string): SqliteCompatDb {
+  const jsonPath = path.join(dataDir, 'fadi_bot_store.json');
+  let store: Record<string, { payload: string; updated_at: string }> = {};
+
+  try {
+    if (fs.existsSync(jsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as Record<
+        string,
+        { payload?: string; updated_at?: string }
+      >;
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v.payload === 'string') {
+            store[k] = {
+              payload: v.payload,
+              updated_at: typeof v.updated_at === 'string' ? v.updated_at : new Date().toISOString(),
+            };
+          }
+        }
+      }
+    }
+  } catch {
+    store = {};
+  }
+
+  const flushToDisk = () => {
+    try {
+      const tmpPath = `${jsonPath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(store), 'utf-8');
+      fs.renameSync(tmpPath, jsonPath);
+    } catch {
+      // Ignore fallback disk flush failure
+    }
+  };
+
+  return {
+    exec: () => {
+      // No-op for JSON fallback
+    },
+    prepare: (sql: string): SqlitePreparedStmt => {
+      const normalized = sql.replace(/\s+/g, ' ').trim().toUpperCase();
+      return {
+        get: (key?: unknown) => {
+          const cleanKey = String(key ?? '');
+          const entry = store[cleanKey];
+          return entry ? { payload: entry.payload } : undefined;
+        },
+        all: () =>
+          Object.entries(store).map(([store_key, entry]) => ({
+            store_key,
+            payload: entry.payload,
+          })),
+        run: (...params: unknown[]) => {
+          if (normalized.startsWith('DELETE FROM FKMD_STORE')) {
+            const cleanKey = String(params[0] ?? '');
+            if (cleanKey in store) {
+              delete store[cleanKey];
+              flushToDisk();
+            }
+            return { changes: 1 };
+          }
+          if (normalized.startsWith('INSERT INTO FKMD_STORE')) {
+            const cleanKey = String(params[0] ?? '');
+            const payload = String(params[1] ?? '');
+            const updatedAt = String(params[2] ?? new Date().toISOString());
+            const ignoreConflict = normalized.includes('DO NOTHING');
+            if (ignoreConflict && cleanKey in store) {
+              return { changes: 0 };
+            }
+            store[cleanKey] = { payload, updated_at: updatedAt };
+            flushToDisk();
+            return { changes: 1 };
+          }
+          return { changes: 0 };
+        },
+      };
+    },
+  };
+}
+
+function openNativeSqliteCompat(dbPath: string): SqliteCompatDb | null {
+  const isBunRuntime = Boolean(
+    (process.versions as Record<string, string | undefined>)?.bun ||
+      (globalThis as Record<string, unknown>).Bun
+  );
+
+  const tryBunSqlite = (): SqliteCompatDb | null => {
+    try {
+      const mod = runtimeRequire('bun:sqlite') as {
+        Database?: new (filePath: string) => SqliteCompatDb;
+      };
+      if (typeof mod?.Database === 'function') {
+        return new mod.Database(dbPath);
+      }
+    } catch {
+      // Not running on Bun or bun:sqlite unavailable
+    }
+    return null;
+  };
+
+  const tryNodeSqlite = (): SqliteCompatDb | null => {
+    try {
+      const mod = runtimeRequire('node:sqlite') as {
+        DatabaseSync?: new (filePath: string) => SqliteCompatDb;
+      };
+      if (typeof mod?.DatabaseSync === 'function') {
+        return new mod.DatabaseSync(dbPath);
+      }
+    } catch {
+      // Running on older Node (<22.5) or runtime without node:sqlite
+    }
+    return null;
+  };
+
+  if (isBunRuntime) {
+    return tryBunSqlite() || tryNodeSqlite();
+  }
+  return tryNodeSqlite() || tryBunSqlite();
+}
+
+function getSqliteDb(): SqliteCompatDb {
   if (sqliteDb) return sqliteDb;
   const dataDir = resolveDataDir();
   const dbPath = path.join(dataDir, 'fadi_bot.db');
-  const db = new DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
-    CREATE TABLE IF NOT EXISTS fkmd_store (
-      store_key TEXT PRIMARY KEY,
-      payload TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-  `);
-  sqliteDb = db;
-  return db;
+  const nativeDb = openNativeSqliteCompat(dbPath);
+  if (nativeDb) {
+    nativeDb.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS fkmd_store (
+        store_key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    sqliteDb = nativeDb;
+    return nativeDb;
+  }
+
+  logger.warn(
+    'database',
+    'Native SQLite driver unavailable in this runtime — using atomic JSON store fallback.'
+  );
+  const fallbackDb = createJsonFallbackDb(dataDir);
+  sqliteDb = fallbackDb;
+  return fallbackDb;
 }
 
 export function registerDbHydrationHook(fn: () => void): void {
@@ -373,7 +516,7 @@ export function resolveMongoDbName(mongoUri = resolveMongoUri()): string {
 
 async function tryConnectAndHydrateMongo(
   mongoUri: string,
-  db: DatabaseSync,
+  db: SqliteCompatDb,
   options?: { silentOnFailure?: boolean }
 ): Promise<number | null> {
   let client: MongoClient | null = null;
