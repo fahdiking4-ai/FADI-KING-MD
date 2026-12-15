@@ -7,6 +7,11 @@ app = 'fadi-king-md'
 primary_region = 'iad'
 
 [build]
+
+[env]
+  HOST = '0.0.0.0'
+  PORT = '8080'
+
 [http_service]
   internal_port = 8080
   force_https = true

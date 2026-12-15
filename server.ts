@@ -127,11 +127,13 @@ async function startServer(): Promise<void> {
   const envPort = Number(process.env.PORT || 0);
   const nginxPort = Number(process.env.NGINX_PORT || 0);
   const defaultAppPort = Number(process.env.DEFAULT_APP_PORT || 3000);
+  const defaultProdPort = process.env.FLY_APP_NAME ? 8080 : defaultAppPort;
+  const host = process.env.HOST?.trim() || '0.0.0.0';
   const hasExplicitProdPort = envPort > 0 && envPort !== nginxPort;
   const isDev =
     process.env.NODE_ENV === 'development' ||
     (process.env.NODE_ENV !== 'production' && !hasExplicitProdPort);
-  const port = isDev ? defaultAppPort : hasExplicitProdPort ? envPort : defaultAppPort;
+  const port = isDev ? defaultAppPort : hasExplicitProdPort ? envPort : defaultProdPort;
 
   app.set('trust proxy', true);
   app.use(express.json({ limit: '35mb' }));
@@ -2006,19 +2008,19 @@ async function startServer(): Promise<void> {
   }
 
   let bindRetries = 0;
-  const httpServer = app.listen(port, '0.0.0.0', () => {
-    logger.info('server', `FADI KING MD Control Board running on http://0.0.0.0:${port}`);
+  const httpServer = app.listen(port, host, () => {
+    logger.info('server', `FADI KING MD Control Board running on http://${host}:${port}`);
   });
   httpServer.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE' && bindRetries < 5) {
       bindRetries += 1;
       logger.warn('server', `Port ${port} busy, retrying bind (${bindRetries}/5)...`);
       setTimeout(() => {
-        httpServer.listen(port, '0.0.0.0');
+        httpServer.listen(port, host);
       }, 350);
       return;
     }
-    logger.error('server', `HTTP server failed to bind port ${port}: ${err.message}`);
+    logger.error('server', `HTTP server failed to bind ${host}:${port}: ${err.message}`);
     process.exit(1);
   });
   httpServer.keepAliveTimeout = 65_000;

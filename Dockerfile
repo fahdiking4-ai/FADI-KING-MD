@@ -41,6 +41,10 @@ FROM base
 # Copy built application
 COPY --from=build /app /app
 
+# Set Fly.io default host/port
+ENV HOST="0.0.0.0"
+ENV PORT="8080"
+
 # Start the server by default, this can be overwritten at runtime
-EXPOSE 3000
-CMD [ "bun", "run", "start" ]
+EXPOSE 8080
+CMD [ "bun", "server.ts" ]
