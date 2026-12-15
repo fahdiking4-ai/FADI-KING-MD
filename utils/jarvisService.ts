@@ -30,7 +30,7 @@ import {
 } from './voiceChanger.ts';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 
-export const DEFAULT_JARVIS_FEMALE_VOICE_ID = DEFAULT_ELEVENLABS_VOICE_ID; // Active ElevenLabs Female Voice ID (t65y7fZZv3UrpG7b4PUD)
+export const DEFAULT_JARVIS_FEMALE_VOICE_ID = DEFAULT_ELEVENLABS_VOICE_ID; // Active ElevenLabs Female Voice ID (hO2yZ8lxM3axUxL8OeKX)
 export const PREMADE_FEMALE_FALLBACK_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL'; // Premade female fallback if account plan blocks library voices
 
 export const FADI_KING_PROMO_TEXT = [

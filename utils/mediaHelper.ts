@@ -1114,7 +1114,7 @@ export async function synthesizeTtsVoiceNote(
 
   const detectedLang = langHint || (/[\u0600-\u06FF]/.test(clean) ? 'ur' : 'ur-PK');
 
-  // Prefer the configured ElevenLabs Voice ID (t65y7fZZv3UrpG7b4PUD or Admin Panel override) whenever available
+  // Prefer the configured ElevenLabs Voice ID (hO2yZ8lxM3axUxL8OeKX or Admin Panel override) whenever available
   try {
     const { vipStore } = await import('./vipStore.ts');
     await vipStore.refreshRuntimeApiKeysLive();

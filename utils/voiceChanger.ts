@@ -48,7 +48,7 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
     characterName: 'Urdu Female (Default)',
     label: 'Urdu Female (Clear Natural Professional Voice)',
     description: 'Configured clear, polite, natural female Urdu assistant voice',
-    elevenLabsId: 't65y7fZZv3UrpG7b4PUD',
+    elevenLabsId: 'hO2yZ8lxM3axUxL8OeKX',
   },
   {
     id: 'zoya',
