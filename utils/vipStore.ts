@@ -177,6 +177,7 @@ export interface RuntimeApiKeysConfig {
   elevenLabsApiKey?: string;
   groqApiKey?: string;
   elevenLabsVoiceId?: string;
+  jarvisVoiceId?: string;
   savedVoiceIds?: SavedVoiceIdEntry[];
   migratedToHo2Voice?: boolean;
   restoredHo2DefaultVoice?: boolean;
@@ -197,6 +198,7 @@ const INITIAL_ENV_RUNTIME_KEYS = {
   groqApiKey: process.env.GROQ_API_KEY,
   elevenLabsVoiceId: process.env.ELEVENLABS_VOICE_ID,
   elevenLabsFemaleVoiceId: process.env.ELEVENLABS_FEMALE_VOICE_ID,
+  jarvisElevenLabsVoiceId: process.env.JARVIS_ELEVENLABS_VOICE_ID,
 };
 
 export function getInitialEnvRuntimeKeys() {
@@ -219,6 +221,20 @@ function resolveNonDeprecatedEnvVoiceId(): string | undefined {
     ) {
       return clean;
     }
+  }
+  return undefined;
+}
+
+function resolveNonDeprecatedEnvJarvisVoiceId(): string | undefined {
+  const clean = String(INITIAL_ENV_RUNTIME_KEYS.jarvisElevenLabsVoiceId || '').trim();
+  if (
+    clean &&
+    clean !== 'YOUR_VOICE_ID' &&
+    !clean.startsWith('MY_') &&
+    /^[A-Za-z0-9_-]{10,60}$/.test(clean) &&
+    !DEPRECATED_LEGACY_VOICE_IDS.has(clean)
+  ) {
+    return clean;
   }
   return undefined;
 }
@@ -247,6 +263,14 @@ function syncRuntimeApiKeysToProcessEnv(keys: RuntimeApiKeysConfig): void {
     const fallbackVoice = resolveNonDeprecatedEnvVoiceId() || DEFAULT_SINGLE_ELEVENLABS_VOICE_ID;
     process.env.ELEVENLABS_VOICE_ID = fallbackVoice;
     process.env.ELEVENLABS_FEMALE_VOICE_ID = fallbackVoice;
+  }
+
+  if (keys.jarvisVoiceId) {
+    process.env.JARVIS_ELEVENLABS_VOICE_ID = keys.jarvisVoiceId;
+  } else if (INITIAL_ENV_RUNTIME_KEYS.jarvisElevenLabsVoiceId !== undefined) {
+    process.env.JARVIS_ELEVENLABS_VOICE_ID = INITIAL_ENV_RUNTIME_KEYS.jarvisElevenLabsVoiceId;
+  } else {
+    delete process.env.JARVIS_ELEVENLABS_VOICE_ID;
   }
 }
 
@@ -1457,12 +1481,22 @@ export const vipStore = {
         typeof stored?.elevenLabsVoiceId === 'string' && stored.elevenLabsVoiceId.trim()
           ? stored.elevenLabsVoiceId.trim()
           : undefined;
+      const rawJarvisVoiceId =
+        typeof stored?.jarvisVoiceId === 'string' && stored.jarvisVoiceId.trim()
+          ? stored.jarvisVoiceId.trim()
+          : undefined;
       const shouldMigrateAncientVoice =
         Boolean(stored) &&
         Boolean(rawVoiceId && DEPRECATED_LEGACY_VOICE_IDS.has(rawVoiceId));
+      const shouldMigrateAncientJarvisVoice =
+        Boolean(stored) &&
+        Boolean(rawJarvisVoiceId && DEPRECATED_LEGACY_VOICE_IDS.has(rawJarvisVoiceId));
       const resolvedVoiceId = shouldMigrateAncientVoice
         ? DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
         : rawVoiceId;
+      const resolvedJarvisVoiceId = shouldMigrateAncientJarvisVoice
+        ? DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
+        : rawJarvisVoiceId;
 
       const normalizedSaved: SavedVoiceIdEntry[] = [];
       const seenSaved = new Set<string>();
@@ -1498,7 +1532,22 @@ export const vipStore = {
           label:
             resolvedVoiceId === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
               ? 'Default Urdu Female Voice'
-              : 'Active Custom Voice',
+              : 'Active Command Voice',
+          addedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : new Date().toISOString(),
+        });
+      }
+      if (
+        resolvedJarvisVoiceId &&
+        /^[A-Za-z0-9_-]{10,60}$/.test(resolvedJarvisVoiceId) &&
+        !seenSaved.has(resolvedJarvisVoiceId)
+      ) {
+        seenSaved.add(resolvedJarvisVoiceId);
+        normalizedSaved.unshift({
+          id: resolvedJarvisVoiceId,
+          label:
+            resolvedJarvisVoiceId === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
+              ? 'Default Urdu Female Voice'
+              : 'JARVIS Auto-Reply Voice',
           addedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : new Date().toISOString(),
         });
       }
@@ -1513,11 +1562,12 @@ export const vipStore = {
             ? stored.groqApiKey.trim()
             : undefined,
         elevenLabsVoiceId: resolvedVoiceId,
+        jarvisVoiceId: resolvedJarvisVoiceId,
         savedVoiceIds: normalizedSaved,
         restoredHo2DefaultVoice: true,
         updatedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : undefined,
       };
-      if (stored && (shouldMigrateAncientVoice || removedDeprecatedSaved)) {
+      if (stored && (shouldMigrateAncientVoice || shouldMigrateAncientJarvisVoice || removedDeprecatedSaved)) {
         dbSetSync('api_keys', runtimeApiKeysCache);
       }
       syncRuntimeApiKeysToProcessEnv(runtimeApiKeysCache);
@@ -1559,7 +1609,7 @@ export const vipStore = {
         matched?.label ||
           (keys.elevenLabsVoiceId === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
             ? 'Default Urdu Female Voice'
-            : 'Active Custom Voice'),
+            : 'Active Command Voice'),
         matched?.addedAt
       );
     } else {
@@ -1570,6 +1620,20 @@ export const vipStore = {
           ? 'Default Urdu Female Voice'
           : 'Environment Voice ID'
       );
+    }
+
+    if (keys.jarvisVoiceId) {
+      const matchedJarvis = keys.savedVoiceIds?.find((v) => v.id === keys.jarvisVoiceId);
+      pushEntry(
+        keys.jarvisVoiceId,
+        matchedJarvis?.label || 'JARVIS Auto-Reply Voice',
+        matchedJarvis?.addedAt
+      );
+    } else {
+      const envJarvis = resolveNonDeprecatedEnvJarvisVoiceId();
+      if (envJarvis) {
+        pushEntry(envJarvis, 'JARVIS Environment Voice ID');
+      }
     }
 
     for (const item of keys.savedVoiceIds || []) {
@@ -1584,7 +1648,10 @@ export const vipStore = {
     elevenLabsApiKey?: string | null;
     groqApiKey?: string | null;
     elevenLabsVoiceId?: string | null;
+    jarvisVoiceId?: string | null;
     voiceLabel?: string;
+    jarvisVoiceLabel?: string;
+    voiceMode?: 'command' | 'jarvis';
     addVoiceId?: string;
     addVoiceLabel?: string;
     activateAddedVoice?: boolean;
@@ -1601,6 +1668,7 @@ export const vipStore = {
           .map((v) => ({ ...v }))
       : [];
     const nowIso = new Date().toISOString();
+    const targetMode = patch.voiceMode === 'jarvis' ? 'jarvis' : 'command';
 
     const upsertVoiceEntry = (voiceId: string, customLabel?: string) => {
       const cleanId = voiceId.trim();
@@ -1655,12 +1723,25 @@ export const vipStore = {
         delete next.elevenLabsVoiceId;
       }
     }
+    if (patch.jarvisVoiceId !== undefined) {
+      const cleanJarvisVoice = String(patch.jarvisVoiceId || '').trim().replace(/^['"]|['"]$/g, '');
+      if (cleanJarvisVoice) {
+        next.jarvisVoiceId = cleanJarvisVoice;
+        upsertVoiceEntry(cleanJarvisVoice, patch.jarvisVoiceLabel || patch.voiceLabel);
+      } else {
+        delete next.jarvisVoiceId;
+      }
+    }
     if (patch.addVoiceId !== undefined) {
       const cleanAdd = String(patch.addVoiceId || '').trim().replace(/^['"]|['"]$/g, '');
       if (cleanAdd) {
         upsertVoiceEntry(cleanAdd, patch.addVoiceLabel);
         if (patch.activateAddedVoice !== false) {
-          next.elevenLabsVoiceId = cleanAdd;
+          if (targetMode === 'jarvis') {
+            next.jarvisVoiceId = cleanAdd;
+          } else {
+            next.elevenLabsVoiceId = cleanAdd;
+          }
         }
       }
     }
@@ -1683,7 +1764,8 @@ export const vipStore = {
               id: cleanNew,
               label:
                 cleanLabel ||
-                (cleanNew === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID && prevLabel === 'Active Custom Voice'
+                (cleanNew === DEFAULT_SINGLE_ELEVENLABS_VOICE_ID &&
+                (prevLabel === 'Active Custom Voice' || prevLabel === 'Active Command Voice')
                   ? 'Default Urdu Female Voice'
                   : prevLabel),
               addedAt: prevAddedAt || nowIso,
@@ -1695,8 +1777,18 @@ export const vipStore = {
           upsertVoiceEntry(cleanNew, cleanLabel);
         }
 
-        if (patch.activateEditedVoice !== false || (cleanOld && next.elevenLabsVoiceId === cleanOld)) {
+        if (cleanOld && next.elevenLabsVoiceId === cleanOld) {
           next.elevenLabsVoiceId = cleanNew;
+        }
+        if (cleanOld && next.jarvisVoiceId === cleanOld) {
+          next.jarvisVoiceId = cleanNew;
+        }
+        if (patch.activateEditedVoice !== false) {
+          if (targetMode === 'jarvis') {
+            next.jarvisVoiceId = cleanNew;
+          } else {
+            next.elevenLabsVoiceId = cleanNew;
+          }
         }
       }
     }
@@ -1709,6 +1801,9 @@ export const vipStore = {
         } else {
           delete next.elevenLabsVoiceId;
         }
+      }
+      if (next.jarvisVoiceId === cleanRemove) {
+        delete next.jarvisVoiceId;
       }
     }
     syncRuntimeApiKeysToProcessEnv(next);
@@ -1751,7 +1846,10 @@ export const vipStore = {
     elevenLabsApiKey?: string | null;
     groqApiKey?: string | null;
     elevenLabsVoiceId?: string | null;
+    jarvisVoiceId?: string | null;
     voiceLabel?: string;
+    jarvisVoiceLabel?: string;
+    voiceMode?: 'command' | 'jarvis';
     addVoiceId?: string;
     addVoiceLabel?: string;
     activateAddedVoice?: boolean;

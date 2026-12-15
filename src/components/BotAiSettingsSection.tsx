@@ -11,12 +11,14 @@ import {
   MessageSquareText,
   Mic,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   Users,
   Volume2,
@@ -106,16 +108,43 @@ export function BotAiSettingsSection({
   const [elevenLabsVoiceId, setElevenLabsVoiceId] = useState(
     () => liveAiSettings?.elevenLabsVoiceId || ''
   );
+  const [jarvisVoiceId, setJarvisVoiceId] = useState(
+    () => liveAiSettings?.jarvisVoiceId || liveAiSettings?.elevenLabsVoiceId || ''
+  );
   const [newVoiceIdInput, setNewVoiceIdInput] = useState('');
   const [newVoiceLabelInput, setNewVoiceLabelInput] = useState('');
+  const [newVoiceTargetMode, setNewVoiceTargetMode] = useState<'command' | 'jarvis'>('jarvis');
   const [editingVoiceOriginalId, setEditingVoiceOriginalId] = useState<string | null>(null);
   const [editingVoiceIdValue, setEditingVoiceIdValue] = useState('');
   const [editingVoiceLabelValue, setEditingVoiceLabelValue] = useState('');
+  const [previewingKey, setPreviewingKey] = useState<string | null>(null);
+  const [playingPreviewKey, setPlayingPreviewKey] = useState<string | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const [showGroq, setShowGroq] = useState(false);
   const [showElevenLabs, setShowElevenLabs] = useState(false);
   const voiceInputDirtyRef = useRef(false);
+  const jarvisVoiceInputDirtyRef = useRef(false);
 
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const stopPreviewPlayback = useCallback(() => {
+    if (previewAudioRef.current) {
+      try {
+        previewAudioRef.current.pause();
+        previewAudioRef.current.currentTime = 0;
+      } catch {
+        // Ignore audio stop error
+      }
+      previewAudioRef.current = null;
+    }
+    setPlayingPreviewKey(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopPreviewPlayback();
+    };
+  }, [stopPreviewPlayback]);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -129,6 +158,9 @@ export function BotAiSettingsSection({
         setSettings(next);
         if (!voiceInputDirtyRef.current) {
           setElevenLabsVoiceId(next.elevenLabsVoiceId || '');
+        }
+        if (!jarvisVoiceInputDirtyRef.current) {
+          setJarvisVoiceId(next.jarvisVoiceId || next.elevenLabsVoiceId || '');
         }
       }
     } catch {
@@ -148,6 +180,9 @@ export function BotAiSettingsSection({
     setSettings(liveAiSettings);
     if (!voiceInputDirtyRef.current) {
       setElevenLabsVoiceId(liveAiSettings.elevenLabsVoiceId || '');
+    }
+    if (!jarvisVoiceInputDirtyRef.current) {
+      setJarvisVoiceId(liveAiSettings.jarvisVoiceId || liveAiSettings.elevenLabsVoiceId || '');
     }
     setLoading(false);
   }, [liveAiSettings]);
@@ -203,6 +238,7 @@ export function BotAiSettingsSection({
         const next: AdminAiSettingsView = data.aiSettings;
         setSettings(next);
         setElevenLabsVoiceId(next.elevenLabsVoiceId || '');
+        setJarvisVoiceId(next.jarvisVoiceId || next.elevenLabsVoiceId || '');
       }
       if (data.config && onConfigSynced) {
         onConfigSynced(data.config);
@@ -248,13 +284,17 @@ export function BotAiSettingsSection({
       if (elevenLabsVoiceId.trim()) {
         payload.elevenLabsVoiceId = elevenLabsVoiceId.trim();
       }
+      if (jarvisVoiceId.trim()) {
+        payload.jarvisVoiceId = jarvisVoiceId.trim();
+      }
 
       const ok = await applySettingsPayload(
         payload,
-        'API keys, Voice ID & Fadi King Digital Assistant settings saved and applied immediately.'
+        'API keys, Dual-Mode Voice IDs & Fadi King Digital Assistant settings saved and applied immediately.'
       );
       if (ok) {
         voiceInputDirtyRef.current = false;
+        jarvisVoiceInputDirtyRef.current = false;
         setGroqApiKey('');
         setElevenLabsApiKey('');
       }
@@ -263,27 +303,105 @@ export function BotAiSettingsSection({
     }
   }
 
-  async function handleApplyVoiceIdLive(voiceIdToApply: string, customLabel?: string) {
+  async function handleApplyVoiceIdLive(
+    voiceIdToApply: string,
+    customLabel?: string,
+    mode: 'command' | 'jarvis' = 'command'
+  ) {
     const cleanId = voiceIdToApply.trim();
     if (!cleanId) {
       setFeedback({ type: 'err', text: 'Enter a valid ElevenLabs Voice ID first.' });
       return;
     }
-    setSwitchingVoiceId(cleanId);
+    setSwitchingVoiceId(`${mode}:${cleanId}`);
     try {
+      const payload: Record<string, unknown> =
+        mode === 'jarvis'
+          ? {
+              jarvisVoiceId: cleanId,
+              ...(customLabel?.trim() ? { jarvisVoiceLabel: customLabel.trim() } : {}),
+            }
+          : {
+              elevenLabsVoiceId: cleanId,
+              ...(customLabel?.trim() ? { voiceLabel: customLabel.trim() } : {}),
+            };
+      const modeLabel = mode === 'jarvis' ? 'JARVIS Auto-Reply Mode' : 'Command Mode (.voicechg/.tts)';
       const ok = await applySettingsPayload(
-        {
-          elevenLabsVoiceId: cleanId,
-          ...(customLabel?.trim() ? { voiceLabel: customLabel.trim() } : {}),
-        },
-        `Voice ID switched live to ${cleanId} (applied immediately with no restart).`
+        payload,
+        `${modeLabel} Voice ID switched live to ${cleanId}.`
       );
       if (ok) {
-        voiceInputDirtyRef.current = false;
-        setElevenLabsVoiceId(cleanId);
+        if (mode === 'jarvis') {
+          jarvisVoiceInputDirtyRef.current = false;
+          setJarvisVoiceId(cleanId);
+        } else {
+          voiceInputDirtyRef.current = false;
+          setElevenLabsVoiceId(cleanId);
+        }
       }
     } finally {
       setSwitchingVoiceId(null);
+    }
+  }
+
+  async function handlePreviewVoice(
+    voiceIdToPreview: string,
+    mode: 'command' | 'jarvis',
+    previewKey: string
+  ) {
+    const cleanId = voiceIdToPreview.trim();
+    if (!cleanId) {
+      setFeedback({ type: 'err', text: 'Select or enter a Voice ID to preview.' });
+      return;
+    }
+    if (playingPreviewKey === previewKey) {
+      stopPreviewPlayback();
+      return;
+    }
+    stopPreviewPlayback();
+    setPreviewingKey(previewKey);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/ai-settings/preview-voice', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ voiceId: cleanId, mode }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.audioBase64) {
+        setFeedback({
+          type: 'err',
+          text: data.error || 'Could not generate ElevenLabs voice preview.',
+        });
+        return;
+      }
+      const audio = new Audio(`data:${data.mimeType || 'audio/mpeg'};base64,${data.audioBase64}`);
+      previewAudioRef.current = audio;
+      setPlayingPreviewKey(previewKey);
+      audio.onended = () => {
+        if (previewAudioRef.current === audio) {
+          previewAudioRef.current = null;
+          setPlayingPreviewKey(null);
+        }
+      };
+      audio.onerror = () => {
+        if (previewAudioRef.current === audio) {
+          previewAudioRef.current = null;
+          setPlayingPreviewKey(null);
+        }
+        setFeedback({ type: 'err', text: 'Browser failed to play preview audio.' });
+      };
+      await audio.play().catch(() => {
+        setPlayingPreviewKey(null);
+        setFeedback({ type: 'err', text: 'Click Preview again to allow browser audio playback.' });
+      });
+    } catch {
+      setFeedback({ type: 'err', text: 'Network error while generating voice preview.' });
+    } finally {
+      setPreviewingKey(null);
     }
   }
 
@@ -293,23 +411,30 @@ export function BotAiSettingsSection({
       setFeedback({ type: 'err', text: 'Paste a new ElevenLabs Voice ID to add.' });
       return;
     }
-    setSwitchingVoiceId(cleanId);
+    setSwitchingVoiceId(`${newVoiceTargetMode}:${cleanId}`);
     try {
       const cleanLabel = newVoiceLabelInput.trim();
+      const targetName = newVoiceTargetMode === 'jarvis' ? 'JARVIS Auto-Reply' : 'Command Mode';
       const ok = await applySettingsPayload(
         {
           addVoiceId: cleanId,
           ...(cleanLabel ? { addVoiceLabel: cleanLabel } : {}),
           activateAddedVoice: activateNow,
+          voiceMode: newVoiceTargetMode,
         },
         activateNow
-          ? `Added Voice ID ${cleanId}${cleanLabel ? ` (${cleanLabel})` : ''} and activated live immediately.`
+          ? `Added Voice ID ${cleanId}${cleanLabel ? ` (${cleanLabel})` : ''} and activated for ${targetName}.`
           : `Saved Voice ID ${cleanId}${cleanLabel ? ` (${cleanLabel})` : ''} to your Voice Library.`
       );
       if (ok) {
-        voiceInputDirtyRef.current = false;
         if (activateNow) {
-          setElevenLabsVoiceId(cleanId);
+          if (newVoiceTargetMode === 'jarvis') {
+            jarvisVoiceInputDirtyRef.current = false;
+            setJarvisVoiceId(cleanId);
+          } else {
+            voiceInputDirtyRef.current = false;
+            setElevenLabsVoiceId(cleanId);
+          }
         }
         setNewVoiceIdInput('');
         setNewVoiceLabelInput('');
@@ -343,7 +468,10 @@ export function BotAiSettingsSection({
     setEditingVoiceLabelValue('');
   }
 
-  async function handleSaveEditedVoiceId(activateNow = true) {
+  async function handleSaveEditedVoiceId(
+    activateNow = true,
+    targetMode: 'command' | 'jarvis' = 'command'
+  ) {
     if (!editingVoiceOriginalId) return;
     const cleanNewId = editingVoiceIdValue.trim();
     const cleanLabel = editingVoiceLabelValue.trim();
@@ -359,15 +487,21 @@ export function BotAiSettingsSection({
           editVoiceNewId: cleanNewId,
           ...(cleanLabel ? { editVoiceLabel: cleanLabel } : {}),
           activateEditedVoice: activateNow,
+          voiceMode: targetMode,
         },
         activateNow
-          ? `Edited Voice ID to ${cleanNewId} and activated live immediately.`
+          ? `Edited Voice ID to ${cleanNewId} and activated for ${targetMode === 'jarvis' ? 'JARVIS Auto-Reply' : 'Command Mode'}.`
           : `Updated saved Voice ID ${cleanNewId}.`
       );
       if (ok) {
-        voiceInputDirtyRef.current = false;
         if (activateNow) {
-          setElevenLabsVoiceId(cleanNewId);
+          if (targetMode === 'jarvis') {
+            jarvisVoiceInputDirtyRef.current = false;
+            setJarvisVoiceId(cleanNewId);
+          } else {
+            voiceInputDirtyRef.current = false;
+            setElevenLabsVoiceId(cleanNewId);
+          }
         }
         cancelEditingVoiceId();
       }
@@ -376,7 +510,7 @@ export function BotAiSettingsSection({
     }
   }
 
-  async function handleTestVoiceId() {
+  async function handleTestVoiceId(targetId?: string) {
     setTestingVoice(true);
     setFeedback(null);
     try {
@@ -387,7 +521,7 @@ export function BotAiSettingsSection({
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
-          elevenLabsVoiceId: elevenLabsVoiceId.trim() || settings?.elevenLabsVoiceId,
+          elevenLabsVoiceId: targetId || elevenLabsVoiceId.trim() || settings?.elevenLabsVoiceId,
         }),
       });
       const data = await res.json();
@@ -410,7 +544,11 @@ export function BotAiSettingsSection({
   }
 
   async function handleClearOverride(
-    field: 'clearGroqApiKey' | 'clearElevenLabsApiKey' | 'clearElevenLabsVoiceId',
+    field:
+      | 'clearGroqApiKey'
+      | 'clearElevenLabsApiKey'
+      | 'clearElevenLabsVoiceId'
+      | 'clearJarvisVoiceId',
     label: string
   ) {
     setSaving(true);
@@ -421,6 +559,9 @@ export function BotAiSettingsSection({
       );
       if (ok && field === 'clearElevenLabsVoiceId') {
         voiceInputDirtyRef.current = false;
+      }
+      if (ok && field === 'clearJarvisVoiceId') {
+        jarvisVoiceInputDirtyRef.current = false;
       }
     } finally {
       setSaving(false);
@@ -772,7 +913,7 @@ export function BotAiSettingsSection({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* GROQ_API_KEY */}
           <div className="rounded-xl bg-[#0A0714]/80 border border-white/[0.08] p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -900,38 +1041,71 @@ export function BotAiSettingsSection({
               )}
             </div>
           </div>
+        </div>
 
-          {/* ELEVENLABS_VOICE_ID */}
-          <div className="rounded-xl bg-[#0A0714]/80 border border-white/[0.08] p-4 space-y-2.5">
+        {/* Dual-Mode Independent Voice Routing + Audition Preview */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Mode A: Default / Command Mode Voice (.voicechg / .tts) */}
+          <div className="rounded-xl bg-[#0A0714]/85 border border-white/[0.09] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="admin-elevenlabs-voice-id"
-                className="text-xs font-mono font-semibold text-[#DDD6FE]"
-              >
-                ELEVENLABS_VOICE_ID
-              </label>
+              <div>
+                <label
+                  htmlFor="admin-elevenlabs-voice-id"
+                  className="text-xs font-semibold text-white block"
+                >
+                  1. Default / Command Mode Voice
+                </label>
+                <span className="text-[11px] text-[#9E97C2]">
+                  Used by <span className="font-mono text-[#D5D0ED]">.voicechg</span> &amp;{' '}
+                  <span className="font-mono text-[#D5D0ED]">.tts</span> commands
+                </span>
+              </div>
               <span
                 className={`text-[10px] font-mono px-2 py-0.5 rounded-md ${
-                  settings?.voiceDiagnostic?.status === 'ok'
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                    : settings?.voiceDiagnostic &&
-                        settings.voiceDiagnostic.status !== 'untested'
-                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                      : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                  settings?.voiceDiagnostic?.status === 'paid_plan_required'
+                    ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                    : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                 }`}
               >
                 {settings?.voiceDiagnostic?.status === 'ok'
                   ? 'VERIFIED'
                   : settings?.voiceDiagnostic?.status === 'paid_plan_required'
                     ? 'PLAN BLOCKED (402)'
-                    : settings?.voiceDiagnostic &&
-                        settings.voiceDiagnostic.status !== 'untested'
-                      ? settings.voiceDiagnostic.status.toUpperCase()
-                      : 'CONFIGURED'}
+                    : 'COMMAND MODE'}
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Select Command Mode Voice"
+              value={
+                [...(settings?.savedVoiceIds || []), ...(settings?.presetVoices || [])].some(
+                  (v) => v.id === elevenLabsVoiceId.trim()
+                )
+                  ? elevenLabsVoiceId.trim()
+                  : ''
+              }
+              onChange={(e) => {
+                if (e.target.value) {
+                  voiceInputDirtyRef.current = true;
+                  setElevenLabsVoiceId(e.target.value);
+                }
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs text-white focus:outline-none focus:border-[#8B5CF6]"
+            >
+              <option value="">-- Select Saved Voice / Character (or paste ID below) --</option>
+              {(settings?.savedVoiceIds || []).map((v) => (
+                <option key={`cmd-saved-${v.id}`} value={v.id}>
+                  Saved: {v.label} ({v.id})
+                </option>
+              ))}
+              {(settings?.presetVoices || []).map((p) => (
+                <option key={`cmd-preset-${p.presetKey}`} value={p.id}>
+                  Character: {p.characterName || p.label} ({p.id})
+                </option>
+              ))}
+            </select>
+
+            <div className="flex flex-wrap items-center gap-1.5">
               <input
                 id="admin-elevenlabs-voice-id"
                 type="text"
@@ -941,21 +1115,39 @@ export function BotAiSettingsSection({
                   setElevenLabsVoiceId(e.target.value);
                 }}
                 placeholder="hO2yZ8lxM3axUxL8OeKX"
-                className="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
+                className="flex-1 min-w-[150px] px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
               />
               <button
                 type="button"
-                disabled={Boolean(switchingVoiceId) || saving || !elevenLabsVoiceId.trim()}
-                onClick={() => void handleApplyVoiceIdLive(elevenLabsVoiceId)}
-                className="px-2.5 py-2.5 rounded-xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-[11px] font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                disabled={Boolean(previewingKey) || !elevenLabsVoiceId.trim()}
+                onClick={() => void handlePreviewVoice(elevenLabsVoiceId, 'command', 'mode-command')}
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-[11px] font-semibold text-emerald-200 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
-                {switchingVoiceId === elevenLabsVoiceId.trim() ? 'Live...' : 'Apply Live'}
+                {playingPreviewKey === 'mode-command' ? (
+                  <>
+                    <Square className="w-3 h-3" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3" />
+                    <span>{previewingKey === 'mode-command' ? 'Loading...' : 'Preview'}</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(switchingVoiceId) || saving || !elevenLabsVoiceId.trim()}
+                onClick={() => void handleApplyVoiceIdLive(elevenLabsVoiceId, undefined, 'command')}
+                className="px-2.5 py-2 rounded-xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-[11px] font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {switchingVoiceId === `command:${elevenLabsVoiceId.trim()}` ? 'Live...' : 'Apply Live'}
               </button>
               <button
                 type="button"
                 disabled={testingVoice || saving}
-                onClick={() => void handleTestVoiceId()}
-                className="px-2.5 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-[11px] font-semibold text-[#DDD6FE] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                onClick={() => void handleTestVoiceId(elevenLabsVoiceId.trim())}
+                className="px-2.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-[11px] font-semibold text-[#DDD6FE] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 {testingVoice ? '...' : 'Test'}
               </button>
@@ -968,7 +1160,124 @@ export function BotAiSettingsSection({
                   type="button"
                   disabled={saving}
                   onClick={() =>
-                    void handleClearOverride('clearElevenLabsVoiceId', 'ELEVENLABS_VOICE_ID')
+                    void handleClearOverride('clearElevenLabsVoiceId', 'Command Mode Voice ID')
+                  }
+                  className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Mode B: Auto-Reply JARVIS Mode Voice (.jarvis / IB & Group Auto-Reply) */}
+          <div className="rounded-xl bg-[#0A0714]/85 border border-[#8B5CF6]/35 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <label
+                  htmlFor="admin-jarvis-voice-id"
+                  className="text-xs font-semibold text-white block"
+                >
+                  2. Auto-Reply JARVIS Mode Voice
+                </label>
+                <span className="text-[11px] text-[#9E97C2]">
+                  Dedicated voice for <span className="font-mono text-[#D5D0ED]">.jarvis</span> &amp;
+                  IB/Group auto-replies
+                </span>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-[#8B5CF6]/20 text-[#DDD6FE] border border-[#8B5CF6]/40">
+                JARVIS AUTO-REPLY
+              </span>
+            </div>
+
+            <select
+              aria-label="Select JARVIS Auto-Reply Voice"
+              value={
+                [...(settings?.savedVoiceIds || []), ...(settings?.presetVoices || [])].some(
+                  (v) => v.id === jarvisVoiceId.trim()
+                )
+                  ? jarvisVoiceId.trim()
+                  : ''
+              }
+              onChange={(e) => {
+                if (e.target.value) {
+                  jarvisVoiceInputDirtyRef.current = true;
+                  setJarvisVoiceId(e.target.value);
+                }
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs text-white focus:outline-none focus:border-[#8B5CF6]"
+            >
+              <option value="">-- Select Saved Voice / Character (or paste ID below) --</option>
+              {(settings?.savedVoiceIds || []).map((v) => (
+                <option key={`jrv-saved-${v.id}`} value={v.id}>
+                  Saved: {v.label} ({v.id})
+                </option>
+              ))}
+              {(settings?.presetVoices || []).map((p) => (
+                <option key={`jrv-preset-${p.presetKey}`} value={p.id}>
+                  Character: {p.characterName || p.label} ({p.id})
+                </option>
+              ))}
+            </select>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                id="admin-jarvis-voice-id"
+                type="text"
+                value={jarvisVoiceId}
+                onChange={(e) => {
+                  jarvisVoiceInputDirtyRef.current = true;
+                  setJarvisVoiceId(e.target.value);
+                }}
+                placeholder="hO2yZ8lxM3axUxL8OeKX"
+                className="flex-1 min-w-[150px] px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
+              />
+              <button
+                type="button"
+                disabled={Boolean(previewingKey) || !jarvisVoiceId.trim()}
+                onClick={() => void handlePreviewVoice(jarvisVoiceId, 'jarvis', 'mode-jarvis')}
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-[11px] font-semibold text-emerald-200 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {playingPreviewKey === 'mode-jarvis' ? (
+                  <>
+                    <Square className="w-3 h-3" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3" />
+                    <span>{previewingKey === 'mode-jarvis' ? 'Loading...' : 'Preview'}</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(switchingVoiceId) || saving || !jarvisVoiceId.trim()}
+                onClick={() => void handleApplyVoiceIdLive(jarvisVoiceId, undefined, 'jarvis')}
+                className="px-2.5 py-2 rounded-xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-[11px] font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {switchingVoiceId === `jarvis:${jarvisVoiceId.trim()}` ? 'Live...' : 'Apply Live'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#8B84AD]">
+              <span>
+                {settings?.jarvisVoiceIdSource === 'inherited'
+                  ? 'Inheriting Command Mode Voice (click Apply Live to separate)'
+                  : formatSourceLabel(
+                      (settings?.jarvisVoiceIdSource === 'database' ||
+                      settings?.jarvisVoiceIdSource === 'env'
+                        ? settings.jarvisVoiceIdSource
+                        : 'default') as KeyConfigSource
+                    )}
+              </span>
+              {settings?.jarvisVoiceIdSource === 'database' && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() =>
+                    void handleClearOverride('clearJarvisVoiceId', 'JARVIS Auto-Reply Voice ID')
                   }
                   className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
                 >
@@ -980,23 +1289,28 @@ export function BotAiSettingsSection({
           </div>
         </div>
 
-        {/* Live Voice ID Switcher & Add-New Voice Library (100% Live Update + WhatsApp .jarvis Sync) */}
+        {/* Live Voice ID Switcher & Add-New Voice Library (Dual-Mode Live Update + Audio Preview) */}
         <div className="rounded-xl bg-[#0A0714]/85 border border-[#8B5CF6]/25 p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-xs font-semibold text-white flex items-center gap-2">
                 <Mic className="w-3.5 h-3.5 text-[#A78BFA]" />
-                <span>Live Voice ID Manager (Add, Edit or Switch Live)</span>
+                <span>Voice Library &amp; Character Switcher (Preview, Add, Edit or Assign Per Mode)</span>
               </h4>
               <p className="text-[11px] text-[#9E97C2] mt-0.5">
-                Add new ElevenLabs Voice IDs, edit saved IDs inline, or switch anytime—changes
-                apply live immediately without restarting, and sync with WhatsApp{' '}
-                <span className="font-mono text-[#D5D0ED]">.jarvis voice &lt;ID&gt;</span>.
+                Audition any voice before saving, and assign separate Voice IDs to Command Mode (
+                <span className="font-mono text-[#D5D0ED]">.voicechg</span>) or JARVIS Auto-Reply (
+                <span className="font-mono text-[#D5D0ED]">.jarvis</span>).
               </p>
             </div>
-            <span className="text-[10px] font-mono px-2.5 py-1 rounded-md bg-[#8B5CF6]/15 border border-[#8B5CF6]/35 text-[#DDD6FE]">
-              LIVE ID: {settings?.elevenLabsVoiceId || 'hO2yZ8lxM3axUxL8OeKX'}
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-mono px-2 py-1 rounded-md bg-white/[0.06] border border-white/[0.12] text-[#D5D0ED]">
+                CMD: {settings?.elevenLabsVoiceId || 'hO2yZ8lxM3axUxL8OeKX'}
+              </span>
+              <span className="text-[10px] font-mono px-2 py-1 rounded-md bg-[#8B5CF6]/15 border border-[#8B5CF6]/35 text-[#DDD6FE]">
+                JARVIS: {settings?.jarvisVoiceId || settings?.elevenLabsVoiceId || 'hO2yZ8lxM3axUxL8OeKX'}
+              </span>
+            </div>
           </div>
 
           {/* Add New Voice ID Controls */}
@@ -1007,33 +1321,44 @@ export function BotAiSettingsSection({
               onChange={(e) => setNewVoiceIdInput(e.target.value)}
               placeholder="Paste new ElevenLabs Voice ID (e.g. hO2yZ8lxM3axUxL8OeKX)"
               aria-label="New ElevenLabs Voice ID"
-              className="md:col-span-5 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
+              className="md:col-span-4 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
             />
             <input
               type="text"
               value={newVoiceLabelInput}
               onChange={(e) => setNewVoiceLabelInput(e.target.value)}
-              placeholder="Character Name (optional, e.g. Zoya / Hira)"
+              placeholder="Character Name (e.g. Zoya / Hira)"
               aria-label="New Voice Character Name"
               className="md:col-span-3 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
             />
-            <div className="md:col-span-4 flex items-center gap-2">
+            <select
+              aria-label="Target Mode for New Voice"
+              value={newVoiceTargetMode}
+              onChange={(e) =>
+                setNewVoiceTargetMode(e.target.value === 'command' ? 'command' : 'jarvis')
+              }
+              className="md:col-span-2 px-2.5 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs text-[#DDD6FE] focus:outline-none focus:border-[#8B5CF6]"
+            >
+              <option value="jarvis">For JARVIS</option>
+              <option value="command">For Command</option>
+            </select>
+            <div className="md:col-span-3 flex items-center gap-1.5">
               <button
                 type="button"
                 disabled={!newVoiceIdInput.trim() || Boolean(switchingVoiceId) || saving}
                 onClick={() => void handleAddNewVoiceId(true)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-50"
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add &amp; Use Live</span>
+                <span>Add &amp; Use</span>
               </button>
               <button
                 type="button"
                 disabled={!newVoiceIdInput.trim() || Boolean(switchingVoiceId) || saving}
                 onClick={() => void handleAddNewVoiceId(false)}
-                className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs font-medium text-[#D5D0ED] whitespace-nowrap cursor-pointer disabled:opacity-50"
+                className="px-2.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs font-medium text-[#D5D0ED] whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
-                Save Only
+                Save
               </button>
             </div>
           </div>
@@ -1041,12 +1366,17 @@ export function BotAiSettingsSection({
           {/* Saved Voice IDs & Character Names */}
           <div className="space-y-2">
             <div className="text-[11px] font-medium text-[#B8B2D8]">
-              Saved Voice IDs &amp; Character Names (Click Edit to rename character or update ID live)
+              Saved Voice IDs &amp; Character Names (Preview or assign separately to Command / JARVIS)
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               {(settings?.savedVoiceIds || []).map((entry) => {
-                const isLive = settings?.elevenLabsVoiceId === entry.id;
-                const isBusy = switchingVoiceId === entry.id;
+                const isCommandLive = settings?.elevenLabsVoiceId === entry.id;
+                const isJarvisLive =
+                  (settings?.jarvisVoiceId || settings?.elevenLabsVoiceId) === entry.id;
+                const isBusy =
+                  switchingVoiceId === `command:${entry.id}` ||
+                  switchingVoiceId === `jarvis:${entry.id}` ||
+                  switchingVoiceId === entry.id;
                 const isEditingThis = editingVoiceOriginalId === entry.id;
 
                 if (isEditingThis) {
@@ -1057,7 +1387,7 @@ export function BotAiSettingsSection({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold text-[#DDD6FE]">
-                          Edit Voice ID Live
+                          Edit Voice ID &amp; Character Name
                         </span>
                         <button
                           type="button"
@@ -1090,11 +1420,22 @@ export function BotAiSettingsSection({
                           disabled={
                             !editingVoiceIdValue.trim() || Boolean(switchingVoiceId) || saving
                           }
-                          onClick={() => void handleSaveEditedVoiceId(true)}
-                          className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#8B5CF6] hover:bg-[#7C3AED] text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                          onClick={() => void handleSaveEditedVoiceId(true, 'command')}
+                          className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-[#8B5CF6] hover:bg-[#7C3AED] text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
                         >
                           <Check className="w-3 h-3" />
-                          <span>{isBusy ? 'Applying...' : 'Save & Use Live'}</span>
+                          <span>{isBusy ? '...' : 'Save & Use Cmd'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            !editingVoiceIdValue.trim() || Boolean(switchingVoiceId) || saving
+                          }
+                          onClick={() => void handleSaveEditedVoiceId(true, 'jarvis')}
+                          className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>Save &amp; Use JARVIS</span>
                         </button>
                         <button
                           type="button"
@@ -1112,36 +1453,68 @@ export function BotAiSettingsSection({
                 return (
                   <div
                     key={entry.id}
-                    className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 border transition-colors ${
-                      isLive
-                        ? 'bg-[#8B5CF6]/15 border-[#A78BFA]/60'
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 border transition-colors ${
+                      isCommandLive || isJarvisLive
+                        ? 'bg-[#8B5CF6]/12 border-[#A78BFA]/55'
                         : 'bg-[#06040E]/90 border-white/[0.08]'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs font-semibold text-white truncate">
                           {entry.label}
                         </span>
-                        {isLive && (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 shrink-0">
-                            <Check className="w-2.5 h-2.5" />
-                            LIVE
+                        {isCommandLive && (
+                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/35 shrink-0">
+                            CMD
+                          </span>
+                        )}
+                        {isJarvisLive && (
+                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 shrink-0">
+                            JARVIS
                           </span>
                         )}
                       </div>
                       <div className="text-[11px] font-mono text-[#9E97C2] truncate">{entry.id}</div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {!isLive && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={Boolean(previewingKey)}
+                        onClick={() => void handlePreviewVoice(entry.id, 'jarvis', `saved-${entry.id}`)}
+                        aria-label={`Preview ${entry.label}`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/35 text-[10px] font-semibold text-emerald-200 cursor-pointer disabled:opacity-50"
+                      >
+                        {playingPreviewKey === `saved-${entry.id}` ? (
+                          <Square className="w-2.5 h-2.5" />
+                        ) : (
+                          <Play className="w-2.5 h-2.5" />
+                        )}
+                        <span>{previewingKey === `saved-${entry.id}` ? '...' : 'Hear'}</span>
+                      </button>
+                      {!isCommandLive && (
                         <button
                           type="button"
                           disabled={Boolean(switchingVoiceId) || saving}
-                          onClick={() => void handleApplyVoiceIdLive(entry.id, entry.label)}
-                          className="px-2.5 py-1 rounded-lg bg-[#8B5CF6]/80 hover:bg-[#8B5CF6] text-[10px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                          onClick={() =>
+                            void handleApplyVoiceIdLive(entry.id, entry.label, 'command')
+                          }
+                          className="px-2 py-1 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/35 text-[10px] font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
                         >
-                          {isBusy ? '...' : 'Use Live'}
+                          {isBusy ? '...' : 'Cmd'}
+                        </button>
+                      )}
+                      {!isJarvisLive && (
+                        <button
+                          type="button"
+                          disabled={Boolean(switchingVoiceId) || saving}
+                          onClick={() =>
+                            void handleApplyVoiceIdLive(entry.id, entry.label, 'jarvis')
+                          }
+                          className="px-2 py-1 rounded-lg bg-[#8B5CF6]/80 hover:bg-[#8B5CF6] text-[10px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                        >
+                          {isBusy ? '...' : 'JARVIS'}
                         </button>
                       )}
                       <button
@@ -1152,7 +1525,6 @@ export function BotAiSettingsSection({
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.08] text-[10px] font-medium text-[#DDD6FE] cursor-pointer disabled:opacity-50"
                       >
                         <Pencil className="w-3 h-3" />
-                        <span>Edit</span>
                       </button>
                       {entry.id !== 'hO2yZ8lxM3axUxL8OeKX' && (
                         <button
@@ -1177,50 +1549,93 @@ export function BotAiSettingsSection({
             <div className="space-y-2 pt-2 border-t border-white/[0.06]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-[11px] font-medium text-[#B8B2D8]">
-                  Voice Characters (Character Name — One-Click Live Switch)
+                  Voice Characters (Audition &amp; Assign Independently to Command or JARVIS)
                 </div>
                 <span className="text-[10px] text-[#8D85B8]">
-                  Click any character (including Video Style) to switch bot voice immediately
+                  Preview audio before saving or assign to either mode live
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {settings.presetVoices.map((preset) => {
-                  const isLive = settings?.elevenLabsVoiceId === preset.id;
+                  const isCmdLive = settings?.elevenLabsVoiceId === preset.id;
+                  const isJarvisLive =
+                    (settings?.jarvisVoiceId || settings?.elevenLabsVoiceId) === preset.id;
                   const displayName = preset.characterName || preset.label.split(' (')[0];
                   const subtitle =
                     preset.label.includes('(') && preset.label.endsWith(')')
                       ? preset.label.slice(preset.label.indexOf('(') + 1, -1)
                       : preset.description;
+                  const pKey = `preset-${preset.presetKey}`;
                   return (
-                    <button
+                    <div
                       key={preset.presetKey}
-                      type="button"
-                      disabled={Boolean(switchingVoiceId) || saving}
-                      onClick={() => void handleApplyVoiceIdLive(preset.id, preset.label)}
                       title={`${preset.description} (${preset.id})`}
-                      className={`text-left rounded-xl px-3 py-2 border transition-colors cursor-pointer disabled:opacity-50 ${
-                        isLive
-                          ? 'bg-[#8B5CF6]/20 border-[#A78BFA]/70 text-white'
-                          : 'bg-[#06040E]/90 border-white/[0.08] text-[#D5D0ED] hover:border-white/[0.22] hover:text-white'
+                      className={`rounded-xl px-3 py-2 border transition-colors space-y-2 ${
+                        isCmdLive || isJarvisLive
+                          ? 'bg-[#8B5CF6]/15 border-[#A78BFA]/65 text-white'
+                          : 'bg-[#06040E]/90 border-white/[0.08] text-[#D5D0ED]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-semibold truncate">{displayName}</span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {preset.isVideoStyle && (
-                            <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/35">
-                              Video Style
-                            </span>
-                          )}
-                          {isLive && (
-                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
-                              LIVE
-                            </span>
-                          )}
+                      <div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-semibold truncate">{displayName}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {preset.isVideoStyle && (
+                              <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/35">
+                                Video Style
+                              </span>
+                            )}
+                            {isCmdLive && (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/35">
+                                CMD
+                              </span>
+                            )}
+                            {isJarvisLive && (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                                JARVIS
+                              </span>
+                            )}
+                          </div>
                         </div>
+                        <div className="text-[10px] text-[#9E97C2] truncate mt-0.5">{subtitle}</div>
                       </div>
-                      <div className="text-[10px] text-[#9E97C2] truncate mt-0.5">{subtitle}</div>
-                    </button>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(previewingKey)}
+                          onClick={() => void handlePreviewVoice(preset.id, 'jarvis', pKey)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/35 text-[10px] font-semibold text-emerald-200 cursor-pointer disabled:opacity-50"
+                        >
+                          {playingPreviewKey === pKey ? (
+                            <Square className="w-2.5 h-2.5" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5" />
+                          )}
+                          <span>{previewingKey === pKey ? '...' : 'Preview'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(switchingVoiceId) || saving}
+                          onClick={() =>
+                            void handleApplyVoiceIdLive(preset.id, preset.label, 'command')
+                          }
+                          className="flex-1 px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/30 text-[10px] font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
+                        >
+                          Set Cmd
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(switchingVoiceId) || saving}
+                          onClick={() =>
+                            void handleApplyVoiceIdLive(preset.id, preset.label, 'jarvis')
+                          }
+                          className="flex-1 px-2 py-1 rounded-lg bg-[#8B5CF6]/75 hover:bg-[#8B5CF6] text-[10px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                        >
+                          Set JARVIS
+                        </button>
+                      </div>
+                    </div>
                   );
                 })}
               </div>

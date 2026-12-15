@@ -1118,10 +1118,13 @@ export async function synthesizeTtsVoiceNote(
   try {
     const { vipStore } = await import('./vipStore.ts');
     await vipStore.refreshRuntimeApiKeysLive();
-    const { isElevenLabsConfigured } = await import('./voiceChanger.ts');
+    const { isElevenLabsConfigured, resolveActiveElevenLabsVoiceId } = await import('./voiceChanger.ts');
     if (isElevenLabsConfigured()) {
       const { synthesizeJarvisFemaleVoice } = await import('./jarvisService.ts');
-      const elVoice = await synthesizeJarvisFemaleVoice(clean, { includePromo: false });
+      const elVoice = await synthesizeJarvisFemaleVoice(clean, {
+        includePromo: false,
+        voiceIdOverride: resolveActiveElevenLabsVoiceId(),
+      });
       if (elVoice && elVoice.buffer.length > 0) {
         return {
           buffer: elVoice.buffer,
