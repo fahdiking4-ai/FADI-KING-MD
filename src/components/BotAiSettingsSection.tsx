@@ -940,7 +940,7 @@ export function BotAiSettingsSection({
                   voiceInputDirtyRef.current = true;
                   setElevenLabsVoiceId(e.target.value);
                 }}
-                placeholder="hO2yZ8lxM3axUxL8OeKX"
+                placeholder="t65y7fZZv3UrpG7b4PUD"
                 className="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
               />
               <button
@@ -995,7 +995,7 @@ export function BotAiSettingsSection({
               </p>
             </div>
             <span className="text-[10px] font-mono px-2.5 py-1 rounded-md bg-[#8B5CF6]/15 border border-[#8B5CF6]/35 text-[#DDD6FE]">
-              LIVE ID: {settings?.elevenLabsVoiceId || 'hO2yZ8lxM3axUxL8OeKX'}
+              LIVE ID: {settings?.elevenLabsVoiceId || 't65y7fZZv3UrpG7b4PUD'}
             </span>
           </div>
 
@@ -1005,7 +1005,7 @@ export function BotAiSettingsSection({
               type="text"
               value={newVoiceIdInput}
               onChange={(e) => setNewVoiceIdInput(e.target.value)}
-              placeholder="Paste new ElevenLabs Voice ID (e.g. hO2yZ8lxM3axUxL8OeKX)"
+              placeholder="Paste new ElevenLabs Voice ID (e.g. t65y7fZZv3UrpG7b4PUD)"
               aria-label="New ElevenLabs Voice ID"
               className="md:col-span-5 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
             />
@@ -1154,7 +1154,7 @@ export function BotAiSettingsSection({
                         <Pencil className="w-3 h-3" />
                         <span>Edit</span>
                       </button>
-                      {entry.id !== 'hO2yZ8lxM3axUxL8OeKX' && (
+                      {entry.id !== 't65y7fZZv3UrpG7b4PUD' && (
                         <button
                           type="button"
                           disabled={Boolean(switchingVoiceId) || saving}

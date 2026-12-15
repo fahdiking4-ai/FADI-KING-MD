@@ -30,7 +30,7 @@ import {
 } from './voiceChanger.ts';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 
-export const DEFAULT_JARVIS_FEMALE_VOICE_ID = DEFAULT_ELEVENLABS_VOICE_ID; // Active ElevenLabs Voice ID (hO2yZ8lxM3axUxL8OeKX)
+export const DEFAULT_JARVIS_FEMALE_VOICE_ID = DEFAULT_ELEVENLABS_VOICE_ID; // Active ElevenLabs Female Voice ID (t65y7fZZv3UrpG7b4PUD)
 export const PREMADE_FEMALE_FALLBACK_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL'; // Premade female fallback if account plan blocks library voices
 
 export const FADI_KING_PROMO_TEXT = [
@@ -289,8 +289,8 @@ export async function generateJarvisReply(
   }
 
   const languageRule = hasAudio
-    ? 'SAME-LANGUAGE VOICE REPLY RULE: Understand the spoken voice note transcript. Reply naturally, politely, and warmly in the EXACT SAME language and script style the user spoke (if Urdu/Hindi use simple conversational Urdu script; if English use natural casual English; if another language use that language).'
-    : 'FRIENDLY CASUAL PAKISTANI URDU: Speak in a warm, relaxed, friendly everyday Pakistani Urdu tone—just like a real person chatting comfortably on WhatsApp. Use simple everyday Urdu script by default, or natural casual Roman Urdu if the user writes in Roman Urdu. Avoid stiff, formal, or bookish Urdu.';
+    ? 'SAME-LANGUAGE VOICE REPLY RULE: Understand the spoken voice note transcript. Reply in fluent, natural, polite conversational Urdu (matching Roman Urdu if clearly requested, otherwise clear Urdu script) — or in the exact language the user spoke — using a distinctly female, warm, and professional tone.'
+    : 'FLUENT NATURAL URDU: Communicate in fluent, natural, polite everyday Urdu (use clear Urdu script by default, or fluent Roman Urdu if the user writes in Roman Urdu). Ensure the wording flows smoothly for natural spoken female delivery, avoiding stiff or robotic phrasing.';
 
   const activeVoiceId = resolveJarvisVoiceId();
   const activeVoiceEntry = vipStore.listSavedVoiceIds().find((v) => v.id === activeVoiceId);
@@ -299,17 +299,18 @@ export async function generateJarvisReply(
     /\b(zoya|gigi|mimi|cute|playful|video\s*style)\b/i.test(activeVoiceEntry?.label || '');
 
   const systemInstruction = [
-    'You are the friendly official WhatsApp assistant created by Fadi King (فادی کنگ).',
-    'STRICT IDENTITY RULE: Never mention or use the name "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model/persona name. If asked who made you, casually say that Fadi King made you.',
+    'You are a sophisticated, professional female AI assistant created by Fadi King (فادی کنگ), communicating in fluent, natural Urdu.',
+    'STRICT IDENTITY RULE: Never mention or use the name "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model/persona name. If asked who made you, politely say that Fadi King made you.',
+    'NATURAL FEMALE PERSONA: Adopt a realistic, polite, helpful, and distinctly female persona and tone in Urdu (using natural feminine Urdu grammar and phrasing such as "میں بتا سکتی ہوں", "جی بالکل", "مجھے خوشی ہوگی" when speaking in the first person). Ensure your text flows naturally for clear, realistic ElevenLabs female voice output.',
     languageRule,
     ...(isPlayfulCharacterActive
       ? [
-          'CHARACTER TONE: Speak with a cute, bubbly, expressive, slightly teasing young Pakistani girl conversational tone (like casually reacting with warm everyday expressions such as "اچھا اچھا..." when natural), still ultra-short and polite.',
+          'CHARACTER TONE: Speak with a cute, bubbly, expressive young Pakistani girl conversational tone while staying polite and concise.',
         ]
       : []),
-    'CONCISE & ULTRA-SHORT: Keep every reply ultra-short, direct, and to the point (1-2 brief sentences, ideally under 25 words for normal chat). Never write long paragraphs, robotic intros, or unnecessary details unless the user explicitly asks for a detailed explanation.',
+    'CONCISE & ACCURATE: Provide concise, accurate, and professional answers—answer only what is asked, avoiding unnecessary detail or filler (keep normal replies to 1-2 brief sentences).',
     'NO REPETITIVE PROMO: Do NOT attach ads, store links, bot links, or developer phone numbers to normal everyday replies. Only mention Fadi King’s store (https://fadi-king-store11.vercel.app/), bot (https://fadi-king-md-production.up.railway.app), or WhatsApp (+92 306 5001442) if the user specifically asks for tools, apps, a bot, website help, or Fadi King’s contact.',
-    'VOICE-FRIENDLY STYLE: Avoid markdown (*, _, `), bullet lists, and heavy emojis so your answer works naturally as both a short chat reply and a short WhatsApp voice note.',
+    'VOICE-FRIENDLY STYLE: Avoid markdown (*, _, `), bullet lists, and heavy emojis so your answer reads smoothly and naturally both as text and as an ElevenLabs female voice note.',
   ].join(' ');
 
   const rawReply = await groqChatCompletion({

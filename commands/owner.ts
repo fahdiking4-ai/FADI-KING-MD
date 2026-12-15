@@ -1488,7 +1488,7 @@ export const ownerCommands: BotCommand[] = [
         }
 
         if (!isValidElevenLabsVoiceId(resolvedVoiceId)) {
-          const msg = `❌ Invalid ElevenLabs Voice ID \`${cleanTarget}\`.\nElevenLabs Voice IDs 10–60 alphanumeric characters ki hoti hain (e.g. \`hO2yZ8lxM3axUxL8OeKX\`).`;
+          const msg = `❌ Invalid ElevenLabs Voice ID \`${cleanTarget}\`.\nElevenLabs Voice IDs 10–60 alphanumeric characters ki hoti hain (e.g. \`t65y7fZZv3UrpG7b4PUD\`).`;
           await ctx.reply(msg);
           return msg;
         }
@@ -1533,7 +1533,7 @@ export const ownerCommands: BotCommand[] = [
           : oldTarget;
 
         if (!resolvedOldId || !isValidElevenLabsVoiceId(newTarget)) {
-          const msg = `Usage: \`${ctx.prefix}jarvis edit <old_ID|number> <NEW_VOICE_ID> [Name]\`\nExample: \`${ctx.prefix}jarvis edit 1 hO2yZ8lxM3axUxL8OeKX Urdu Female\``;
+          const msg = `Usage: \`${ctx.prefix}jarvis edit <old_ID|number> <NEW_VOICE_ID> [Name]\`\nExample: \`${ctx.prefix}jarvis edit 1 t65y7fZZv3UrpG7b4PUD Urdu Female\``;
           await ctx.reply(msg);
           return msg;
         }
@@ -1587,7 +1587,7 @@ export const ownerCommands: BotCommand[] = [
         return applyVoiceIdLive(rawArg1, ctx.args.slice(2));
       }
 
-      // If user directly pasted a 15-60 char ElevenLabs Voice ID after .jarvis (e.g. ".jarvis hO2yZ8lxM3axUxL8OeKX")
+      // If user directly pasted a 15-60 char ElevenLabs Voice ID after .jarvis (e.g. ".jarvis t65y7fZZv3UrpG7b4PUD")
       if (
         rawArg0 &&
         !/^(on|off|text|text_only|voice|voice_only|both|mode|status|help|voices|edit|editvoice)$/i.test(rawArg0) &&

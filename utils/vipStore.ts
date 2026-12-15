@@ -166,7 +166,7 @@ export interface SavedVoiceIdEntry {
   addedAt: string;
 }
 
-export const DEFAULT_SINGLE_ELEVENLABS_VOICE_ID = 'hO2yZ8lxM3axUxL8OeKX';
+export const DEFAULT_SINGLE_ELEVENLABS_VOICE_ID = 't65y7fZZv3UrpG7b4PUD';
 export const DEPRECATED_LEGACY_VOICE_IDS = new Set([
   'JGFeNeKX2sDSABCaHyv9',
   'zmh5xhBvMzqR4ZlXgcgL',
@@ -179,6 +179,7 @@ export interface RuntimeApiKeysConfig {
   savedVoiceIds?: SavedVoiceIdEntry[];
   migratedToHo2Voice?: boolean;
   migratedToT65Voice?: boolean;
+  migratedToT65DefaultVoice?: boolean;
   restoredHo2DefaultVoice?: boolean;
   updatedAt?: string;
 }
@@ -1457,15 +1458,15 @@ export const vipStore = {
         typeof stored?.elevenLabsVoiceId === 'string' && stored.elevenLabsVoiceId.trim()
           ? stored.elevenLabsVoiceId.trim()
           : undefined;
-      const shouldRestoreHo2Default =
+      const shouldMigrateToT65Default =
         Boolean(stored) &&
-        !stored?.restoredHo2DefaultVoice &&
-        rawVoiceId === 't65y7fZZv3UrpG7b4PUD';
+        !stored?.migratedToT65DefaultVoice &&
+        rawVoiceId === 'hO2yZ8lxM3axUxL8OeKX';
       const shouldMigrateAncientVoice =
         Boolean(stored) &&
         Boolean(rawVoiceId && DEPRECATED_LEGACY_VOICE_IDS.has(rawVoiceId));
       const resolvedVoiceId =
-        shouldRestoreHo2Default || shouldMigrateAncientVoice
+        shouldMigrateToT65Default || shouldMigrateAncientVoice
           ? DEFAULT_SINGLE_ELEVENLABS_VOICE_ID
           : rawVoiceId;
 
@@ -1519,10 +1520,11 @@ export const vipStore = {
             : undefined,
         elevenLabsVoiceId: resolvedVoiceId,
         savedVoiceIds: normalizedSaved,
-        restoredHo2DefaultVoice: stored?.restoredHo2DefaultVoice || shouldRestoreHo2Default ? true : undefined,
+        migratedToT65DefaultVoice:
+          stored?.migratedToT65DefaultVoice || shouldMigrateToT65Default ? true : undefined,
         updatedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : undefined,
       };
-      if (stored && (shouldRestoreHo2Default || shouldMigrateAncientVoice || removedDeprecatedSaved)) {
+      if (stored && (shouldMigrateToT65Default || shouldMigrateAncientVoice || removedDeprecatedSaved)) {
         dbSetSync('api_keys', runtimeApiKeysCache);
       }
       syncRuntimeApiKeysToProcessEnv(runtimeApiKeysCache);
@@ -1632,7 +1634,7 @@ export const vipStore = {
     const next: RuntimeApiKeysConfig = {
       ...current,
       savedVoiceIds: currentSaved,
-      restoredHo2DefaultVoice: true,
+      migratedToT65DefaultVoice: true,
       updatedAt: nowIso,
     };
     if (patch.elevenLabsApiKey !== undefined) {

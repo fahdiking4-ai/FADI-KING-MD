@@ -44,6 +44,13 @@ export const VIDEO_STYLE_VOICE_IDS = new Set([
 
 export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
+    id: 'default_female',
+    characterName: 'Urdu Female (Default)',
+    label: 'Urdu Female (Clear Natural Professional Voice)',
+    description: 'Configured clear, polite, natural female Urdu assistant voice',
+    elevenLabsId: 't65y7fZZv3UrpG7b4PUD',
+  },
+  {
     id: 'zoya',
     characterName: 'Zoya / Gigi',
     label: 'Zoya / Gigi (Cute Playful Girl — Video Style)',
