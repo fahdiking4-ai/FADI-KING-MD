@@ -50,8 +50,10 @@ export interface SavedVoiceIdEntry {
 export interface PresetVoiceOption {
   id: string;
   presetKey: string;
+  characterName?: string;
   label: string;
   description: string;
+  isVideoStyle?: boolean;
 }
 
 export interface AdminAiSettingsView {

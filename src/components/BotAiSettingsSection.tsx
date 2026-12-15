@@ -1013,8 +1013,8 @@ export function BotAiSettingsSection({
               type="text"
               value={newVoiceLabelInput}
               onChange={(e) => setNewVoiceLabelInput(e.target.value)}
-              placeholder="Voice label (optional, e.g. Urdu Female 2)"
-              aria-label="New Voice Label"
+              placeholder="Character Name (optional, e.g. Zoya / Hira)"
+              aria-label="New Voice Character Name"
               className="md:col-span-3 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
             />
             <div className="md:col-span-4 flex items-center gap-2">
@@ -1038,10 +1038,10 @@ export function BotAiSettingsSection({
             </div>
           </div>
 
-          {/* Saved Voice IDs */}
+          {/* Saved Voice IDs & Character Names */}
           <div className="space-y-2">
             <div className="text-[11px] font-medium text-[#B8B2D8]">
-              Saved Voice IDs (Click Edit to modify &amp; apply live anytime)
+              Saved Voice IDs &amp; Character Names (Click Edit to rename character or update ID live)
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               {(settings?.savedVoiceIds || []).map((entry) => {
@@ -1080,8 +1080,8 @@ export function BotAiSettingsSection({
                         type="text"
                         value={editingVoiceLabelValue}
                         onChange={(e) => setEditingVoiceLabelValue(e.target.value)}
-                        placeholder="Voice label"
-                        aria-label="Edit Voice Label"
+                        placeholder="Character Name (e.g. Zoya / Gigi)"
+                        aria-label="Edit Voice Character Name"
                         className="w-full px-2.5 py-1.5 rounded-lg bg-[#06040E] border border-white/[0.15] text-xs text-white focus:outline-none focus:border-[#8B5CF6]"
                       />
                       <div className="flex items-center gap-1.5 pt-0.5">
@@ -1172,15 +1172,25 @@ export function BotAiSettingsSection({
             </div>
           </div>
 
-          {/* Built-In ElevenLabs Female Voice Presets */}
+          {/* Built-In Female Voice Characters */}
           {settings?.presetVoices && settings.presetVoices.length > 0 && (
-            <div className="space-y-2 pt-1 border-t border-white/[0.06]">
-              <div className="text-[11px] font-medium text-[#B8B2D8]">
-                Quick Built-In Female Presets (One-Click Live Switch)
+            <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-medium text-[#B8B2D8]">
+                  Voice Characters (Character Name — One-Click Live Switch)
+                </div>
+                <span className="text-[10px] text-[#8D85B8]">
+                  Click any character (including Video Style) to switch bot voice immediately
+                </span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {settings.presetVoices.map((preset) => {
                   const isLive = settings?.elevenLabsVoiceId === preset.id;
+                  const displayName = preset.characterName || preset.label.split(' (')[0];
+                  const subtitle =
+                    preset.label.includes('(') && preset.label.endsWith(')')
+                      ? preset.label.slice(preset.label.indexOf('(') + 1, -1)
+                      : preset.description;
                   return (
                     <button
                       key={preset.presetKey}
@@ -1188,13 +1198,28 @@ export function BotAiSettingsSection({
                       disabled={Boolean(switchingVoiceId) || saving}
                       onClick={() => void handleApplyVoiceIdLive(preset.id, preset.label)}
                       title={`${preset.description} (${preset.id})`}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                      className={`text-left rounded-xl px-3 py-2 border transition-colors cursor-pointer disabled:opacity-50 ${
                         isLive
-                          ? 'bg-[#8B5CF6]/25 border-[#A78BFA]/60 text-white'
-                          : 'bg-[#06040E]/90 border-white/[0.08] text-[#B8B2D8] hover:border-white/[0.2] hover:text-white'
+                          ? 'bg-[#8B5CF6]/20 border-[#A78BFA]/70 text-white'
+                          : 'bg-[#06040E]/90 border-white/[0.08] text-[#D5D0ED] hover:border-white/[0.22] hover:text-white'
                       }`}
                     >
-                      {preset.label.split(' (')[0]}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-semibold truncate">{displayName}</span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {preset.isVideoStyle && (
+                            <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/35">
+                              Video Style
+                            </span>
+                          )}
+                          {isLive && (
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                              LIVE
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-[10px] text-[#9E97C2] truncate mt-0.5">{subtitle}</div>
                     </button>
                   );
                 })}

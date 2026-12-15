@@ -39,6 +39,7 @@ import {
   FEMALE_VOICE_PRESETS,
   isValidElevenLabsVoiceId,
   maskApiKeyPreview,
+  resolveFemalePreset,
   verifyElevenLabsVoiceId,
 } from '../utils/voiceChanger.ts';
 import type { BotCommand, CommandContext } from './types.ts';
@@ -1380,22 +1381,23 @@ export const ownerCommands: BotCommand[] = [
               `${idx + 1}. \`${v.id}\` — *${v.label}*${v.id === summaryNow.voiceId ? ' *(ACTIVE LIVE)*' : ''}`
           );
           const presetLines = FEMALE_VOICE_PRESETS.map(
-            (p) => `• \`${p.id}\` -> ${p.label} (\`${p.elevenLabsId}\`)`
+            (p) =>
+              `• \`${p.id}\` — *${p.characterName}*${p.isVideoStyle ? ' [Video Style]' : ''} (\`${p.elevenLabsId}\`)`
           );
           const msg = [
-            `🎙️ *ElevenLabs Voice IDs (Live Switcher)*`,
+            `🎙️ *ElevenLabs Voice IDs & Characters (Live Switcher)*`,
             `• Current Live ID: \`${summaryNow.voiceId}\` (${summaryNow.voiceIdSource})`,
             '',
-            `*Saved Voice IDs:*`,
+            `*Saved Voice IDs / Characters:*`,
             ...savedLines,
             '',
-            `*Built-in Presets:*`,
+            `*Built-in Voice Characters:*`,
             ...presetLines,
             '',
             `*How to Add, Edit, or Change Live:*`,
-            `• Add / Switch ID: \`${ctx.prefix}jarvis voice <VOICE_ID> [Name]\``,
-            `• Edit existing ID: \`${ctx.prefix}jarvis edit <old|#> <NEW_ID> [Name]\``,
-            `• Switch by # or preset: \`${ctx.prefix}jarvis voice 1\` / \`${ctx.prefix}jarvis voice urdu\``,
+            `• Add / Switch ID: \`${ctx.prefix}jarvis voice <VOICE_ID> [Character Name]\``,
+            `• Edit existing ID/Name: \`${ctx.prefix}jarvis edit <old|#> <NEW_ID> [Character Name]\``,
+            `• Switch by # or character: \`${ctx.prefix}jarvis voice zoya\` / \`${ctx.prefix}jarvis voice video\` / \`${ctx.prefix}jarvis voice 1\``,
             `• Delete saved ID: \`${ctx.prefix}jarvis voice del <ID|number>\``,
           ].join('\n');
           await ctx.reply(msg);
@@ -1443,12 +1445,45 @@ export const ownerCommands: BotCommand[] = [
           resolvedVoiceId = entry.id;
           resolvedLabel = resolvedLabel || entry.label;
         } else {
-          const matchedPreset = FEMALE_VOICE_PRESETS.find(
-            (p) => p.id.toLowerCase() === lowerTarget
+          const directPreset = FEMALE_VOICE_PRESETS.find(
+            (p) =>
+              p.id.toLowerCase() === lowerTarget ||
+              p.characterName.toLowerCase() === lowerTarget ||
+              p.characterName
+                .toLowerCase()
+                .split('/')
+                .some((part) => part.trim() === lowerTarget)
           );
-          if (matchedPreset) {
-            resolvedVoiceId = matchedPreset.elevenLabsId;
-            resolvedLabel = resolvedLabel || matchedPreset.label;
+          if (directPreset) {
+            resolvedVoiceId = directPreset.elevenLabsId;
+            resolvedLabel = resolvedLabel || directPreset.label;
+          } else if (!isValidElevenLabsVoiceId(cleanTarget)) {
+            const resolved = resolveFemalePreset(cleanTarget);
+            const isExplicitAlias = [
+              'zoya',
+              'gigi',
+              'video',
+              'cute',
+              'playful',
+              'anime',
+              'bubbly',
+              'mimi',
+              'pakistani',
+              'hira',
+              'pk',
+              'lily',
+              'sarah',
+              'natural',
+              'default',
+              'female',
+              'alice',
+              'matilda',
+              'jessica',
+            ].includes(lowerTarget);
+            if (isExplicitAlias && !resolved.customElevenLabsId) {
+              resolvedVoiceId = resolved.preset.elevenLabsId;
+              resolvedLabel = resolvedLabel || resolved.preset.label;
+            }
           }
         }
 

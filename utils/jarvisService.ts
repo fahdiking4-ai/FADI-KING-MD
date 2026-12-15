@@ -25,6 +25,7 @@ import {
   recordVoiceDiagnostic,
   resolveActiveElevenLabsVoiceId,
   resolveElevenLabsApiKey,
+  VIDEO_STYLE_VOICE_IDS,
   type VoiceDiagnosticState,
 } from './voiceChanger.ts';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
@@ -291,10 +292,21 @@ export async function generateJarvisReply(
     ? 'SAME-LANGUAGE VOICE REPLY RULE: Understand the spoken voice note transcript. Reply naturally, politely, and warmly in the EXACT SAME language and script style the user spoke (if Urdu/Hindi use simple conversational Urdu script; if English use natural casual English; if another language use that language).'
     : 'FRIENDLY CASUAL PAKISTANI URDU: Speak in a warm, relaxed, friendly everyday Pakistani Urdu tone—just like a real person chatting comfortably on WhatsApp. Use simple everyday Urdu script by default, or natural casual Roman Urdu if the user writes in Roman Urdu. Avoid stiff, formal, or bookish Urdu.';
 
+  const activeVoiceId = resolveJarvisVoiceId();
+  const activeVoiceEntry = vipStore.listSavedVoiceIds().find((v) => v.id === activeVoiceId);
+  const isPlayfulCharacterActive =
+    VIDEO_STYLE_VOICE_IDS.has(activeVoiceId) ||
+    /\b(zoya|gigi|mimi|cute|playful|video\s*style)\b/i.test(activeVoiceEntry?.label || '');
+
   const systemInstruction = [
     'You are the friendly official WhatsApp assistant created by Fadi King (فادی کنگ).',
     'STRICT IDENTITY RULE: Never mention or use the name "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model/persona name. If asked who made you, casually say that Fadi King made you.',
     languageRule,
+    ...(isPlayfulCharacterActive
+      ? [
+          'CHARACTER TONE: Speak with a cute, bubbly, expressive, slightly teasing young Pakistani girl conversational tone (like casually reacting with warm everyday expressions such as "اچھا اچھا..." when natural), still ultra-short and polite.',
+        ]
+      : []),
     'CONCISE & ULTRA-SHORT: Keep every reply ultra-short, direct, and to the point (1-2 brief sentences, ideally under 25 words for normal chat). Never write long paragraphs, robotic intros, or unnecessary details unless the user explicitly asks for a detailed explanation.',
     'NO REPETITIVE PROMO: Do NOT attach ads, store links, bot links, or developer phone numbers to normal everyday replies. Only mention Fadi King’s store (https://fadi-king-store11.vercel.app/), bot (https://fadi-king-md-production.up.railway.app), or WhatsApp (+92 306 5001442) if the user specifically asks for tools, apps, a bot, website help, or Fadi King’s contact.',
     'VOICE-FRIENDLY STYLE: Avoid markdown (*, _, `), bullet lists, and heavy emojis so your answer works naturally as both a short chat reply and a short WhatsApp voice note.',
@@ -336,7 +348,7 @@ async function callElevenLabsTtsApi(
   apiKey: string
 ): Promise<Response> {
   const nativeProfile = await fetchElevenLabsNativeVoiceSettings(voiceId, apiKey);
-  const voiceSettings = buildSpeakerLockedVoiceSettings(nativeProfile);
+  const voiceSettings = buildSpeakerLockedVoiceSettings(nativeProfile, voiceId);
 
   const endpoint = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`;
   return fetch(endpoint, {

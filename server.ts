@@ -523,8 +523,10 @@ async function startServer(): Promise<void> {
       presetVoices: FEMALE_VOICE_PRESETS.map((p) => ({
         id: p.elevenLabsId,
         presetKey: p.id,
+        characterName: p.characterName,
         label: p.label,
         description: p.description,
+        isVideoStyle: Boolean(p.isVideoStyle),
       })),
       jarvisOutputMode: cfg.jarvisOutputMode || 'both',
       ibAssistantEnabled: Boolean(cfg.ibAssistantEnabled),

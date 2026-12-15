@@ -27,53 +27,83 @@ const ONE_SHOT_TTL_MS = 3 * 60 * 1000;
 
 export interface FemaleVoicePreset {
   id: string;
+  characterName: string;
   label: string;
   description: string;
   elevenLabsId: string;
+  isVideoStyle?: boolean;
 }
 
 const DEFAULT_PREMADE_ELEVENLABS_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL';
 export const DEFAULT_ELEVENLABS_VOICE_ID = DEFAULT_SINGLE_ELEVENLABS_VOICE_ID;
 
+export const VIDEO_STYLE_VOICE_IDS = new Set([
+  'jBpfuIE2acCO8z3wKNLl', // Gigi (cute playful young girl — video style)
+  'zrHiDhphv9ZnVXBqCLjz', // Mimi (sweet bubbly young girl)
+]);
+
 export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
+    id: 'zoya',
+    characterName: 'Zoya / Gigi',
+    label: 'Zoya / Gigi (Cute Playful Girl — Video Style)',
+    description: 'Cute, bubbly, expressive young Urdu girl voice like the video',
+    elevenLabsId: 'jBpfuIE2acCO8z3wKNLl',
+    isVideoStyle: true,
+  },
+  {
+    id: 'mimi',
+    characterName: 'Mimi',
+    label: 'Mimi (Sweet Cute Young Girl)',
+    description: 'Soft, childish-sweet expressive conversational female voice',
+    elevenLabsId: 'zrHiDhphv9ZnVXBqCLjz',
+    isVideoStyle: true,
+  },
+  {
     id: 'aria',
+    characterName: 'Aria / Sarah',
     label: 'Aria / Sarah (Natural Warm Female)',
     description: 'Realistic warm expressive young woman voice',
     elevenLabsId: 'EXAVITQu4vr4xnSDxMaL',
   },
   {
     id: 'rachel',
+    characterName: 'Alice',
     label: 'Alice (Clear Studio Female)',
     description: 'Smooth clear realistic female voice',
     elevenLabsId: 'Xb7hH8MSUJpSbSDYk0k2',
   },
   {
     id: 'bella',
+    characterName: 'Bella',
     label: 'Bella (Soft Expressive Female)',
     description: 'Soft affectionate warm female timbre',
     elevenLabsId: 'hpp4J3VqNfWAUOO0d1Us',
   },
   {
     id: 'urdu',
+    characterName: 'Hira / Lily',
     label: 'Hira / Lily (Pakistani Female / Urdu & English)',
     description: 'Natural expressive fluency in Urdu, Roman Urdu & English',
     elevenLabsId: 'pFZP5JQG7iQjIQuC4Bku',
   },
   {
     id: 'soft',
+    characterName: 'Matilda',
     label: 'Matilda (Calm Soft-Spoken Female)',
     description: 'Calm, soothing, gentle female voice',
     elevenLabsId: 'XrExE9yKIg1WjnnlVkGX',
   },
   {
     id: 'sweet',
+    characterName: 'Jessica',
     label: 'Jessica (Bright Cheerful Female)',
     description: 'Lively bright conversational female voice',
     elevenLabsId: 'cgSgspJ2msm6clMCkdW9',
   },
   {
     id: 'laura',
+    characterName: 'Laura',
     label: 'Laura (Expressive Sassy Female)',
     description: 'Young expressive lively female voice',
     elevenLabsId: 'FGY2WhTYpPnrIDTdsKH5',
@@ -239,7 +269,18 @@ export async function fetchElevenLabsNativeVoiceSettings(
   }
 }
 
-export function buildSpeakerLockedVoiceSettings(native?: ElevenLabsVoiceProfileCacheEntry | null) {
+export function buildSpeakerLockedVoiceSettings(
+  native?: ElevenLabsVoiceProfileCacheEntry | null,
+  voiceId?: string
+) {
+  if (voiceId && VIDEO_STYLE_VOICE_IDS.has(voiceId)) {
+    return {
+      stability: 0.36,
+      similarity_boost: 0.88,
+      style: 0.42,
+      use_speaker_boost: native?.use_speaker_boost ?? true,
+    };
+  }
   return {
     stability:
       typeof native?.stability === 'number'
@@ -438,6 +479,18 @@ export function resolveFemalePreset(rawName?: string): {
   // Direct match to built-in preset IDs or aliases
   const matched =
     FEMALE_VOICE_PRESETS.find((p) => p.id === lower) ||
+    (lower === 'gigi' ||
+    lower === 'zoya' ||
+    lower === 'video' ||
+    lower === 'cute' ||
+    lower === 'playful' ||
+    lower === 'anime' ||
+    lower === 'bubbly'
+      ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'zoya')
+      : undefined) ||
+    (lower === 'mimi'
+      ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'mimi')
+      : undefined) ||
     (lower === 'pakistani' || lower === 'hira' || lower === 'pk' || lower === 'lily'
       ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'urdu')
       : undefined) ||
@@ -450,7 +503,7 @@ export function resolveFemalePreset(rawName?: string): {
     (lower === 'matilda'
       ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'soft')
       : undefined) ||
-    (lower === 'jessica' || lower === 'gigi'
+    (lower === 'jessica'
       ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'sweet')
       : undefined);
 
@@ -626,7 +679,7 @@ async function requestElevenLabsSts(
   apiKey: string
 ): Promise<Response> {
   const nativeProfile = await fetchElevenLabsNativeVoiceSettings(voiceId, apiKey);
-  const voiceSettings = buildSpeakerLockedVoiceSettings(nativeProfile);
+  const voiceSettings = buildSpeakerLockedVoiceSettings(nativeProfile, voiceId);
 
   const form = new FormData();
   form.append('audio', new Blob([new Uint8Array(mp3Buffer)], { type: 'audio/mpeg' }), 'voice_note.mp3');
