@@ -3,8 +3,14 @@ import os from 'os';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import ffmpegStatic from 'ffmpeg-static';
-import { convertAudioPartsToWhatsAppVoice, isFfmpegAvailable } from './mediaHelper.ts';
+import { pacedSendMessage } from './actionPacer.ts';
+import {
+  convertAudioPartsToWhatsAppVoice,
+  isFfmpegAvailable,
+  splitTtsChunks,
+} from './mediaHelper.ts';
 import { isGroqConfigured, transcribeAudioWithGroqWhisper } from './groqService.ts';
 import {
   DEFAULT_SINGLE_ELEVENLABS_VOICE_ID,
@@ -34,36 +40,52 @@ export interface FemaleVoicePreset {
   isVideoStyle?: boolean;
 }
 
-const DEFAULT_PREMADE_ELEVENLABS_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL';
+export const DEFAULT_PREMADE_ELEVENLABS_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL';
 export const DEFAULT_ELEVENLABS_VOICE_ID = DEFAULT_SINGLE_ELEVENLABS_VOICE_ID;
 
 export const VIDEO_STYLE_VOICE_IDS = new Set([
-  'jBpfuIE2acCO8z3wKNLl', // Gigi (cute playful young girl — video style)
-  'zrHiDhphv9ZnVXBqCLjz', // Mimi (sweet bubbly young girl)
+  'cgSgspJ2msm6clMCkdW9', // Zoya / Jessica (bright cheerful young girl — allowed premade)
+  'FGY2WhTYpPnrIDTdsKH5', // Mimi / Laura (sweet expressive young female — allowed premade)
+  'jBpfuIE2acCO8z3wKNLl', // Legacy Gigi alias
+  'zrHiDhphv9ZnVXBqCLjz', // Legacy Mimi alias
 ]);
+
+const BLOCKED_LIBRARY_VOICE_FALLBACK_MAP: Record<string, string> = {
+  jBpfuIE2acCO8z3wKNLl: 'cgSgspJ2msm6clMCkdW9',
+  zrHiDhphv9ZnVXBqCLjz: 'FGY2WhTYpPnrIDTdsKH5',
+  hO2yZ8lxM3axUxL8OeKX: DEFAULT_PREMADE_ELEVENLABS_VOICE_ID,
+};
+
+export function resolvePremadeFallbackVoiceId(failedVoiceId?: string | null): string {
+  const clean = String(failedVoiceId || '').trim();
+  if (clean && BLOCKED_LIBRARY_VOICE_FALLBACK_MAP[clean]) {
+    return BLOCKED_LIBRARY_VOICE_FALLBACK_MAP[clean];
+  }
+  return DEFAULT_PREMADE_ELEVENLABS_VOICE_ID;
+}
 
 export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'default_female',
     characterName: 'Urdu Female (Default)',
     label: 'Urdu Female (Clear Natural Professional Voice)',
-    description: 'Configured clear, polite, natural female Urdu assistant voice',
+    description: 'Configured ElevenLabs Voice ID (auto-falls back to premade female on free plans)',
     elevenLabsId: 'hO2yZ8lxM3axUxL8OeKX',
   },
   {
     id: 'zoya',
-    characterName: 'Zoya / Gigi',
-    label: 'Zoya / Gigi (Cute Playful Girl — Video Style)',
-    description: 'Cute, bubbly, expressive young Urdu girl voice like the video',
-    elevenLabsId: 'jBpfuIE2acCO8z3wKNLl',
+    characterName: 'Zoya / Jessica',
+    label: 'Zoya / Jessica (Cute Playful Girl — Video Style)',
+    description: 'Bright, bubbly, expressive young girl voice (Free & Paid ElevenLabs)',
+    elevenLabsId: 'cgSgspJ2msm6clMCkdW9',
     isVideoStyle: true,
   },
   {
     id: 'mimi',
-    characterName: 'Mimi',
-    label: 'Mimi (Sweet Cute Young Girl)',
-    description: 'Soft, childish-sweet expressive conversational female voice',
-    elevenLabsId: 'zrHiDhphv9ZnVXBqCLjz',
+    characterName: 'Mimi / Laura',
+    label: 'Mimi / Laura (Sweet Expressive Young Girl)',
+    description: 'Lively, sweet expressive young female voice (Free & Paid ElevenLabs)',
+    elevenLabsId: 'FGY2WhTYpPnrIDTdsKH5',
     isVideoStyle: true,
   },
   {
@@ -100,20 +122,6 @@ export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
     label: 'Matilda (Calm Soft-Spoken Female)',
     description: 'Calm, soothing, gentle female voice',
     elevenLabsId: 'XrExE9yKIg1WjnnlVkGX',
-  },
-  {
-    id: 'sweet',
-    characterName: 'Jessica',
-    label: 'Jessica (Bright Cheerful Female)',
-    description: 'Lively bright conversational female voice',
-    elevenLabsId: 'cgSgspJ2msm6clMCkdW9',
-  },
-  {
-    id: 'laura',
-    characterName: 'Laura',
-    label: 'Laura (Expressive Sassy Female)',
-    description: 'Young expressive lively female voice',
-    elevenLabsId: 'FGY2WhTYpPnrIDTdsKH5',
   },
 ];
 
@@ -329,7 +337,7 @@ export function classifyElevenLabsHttpError(
   if (httpStatus === 402 || detailCode === 'paid_plan_required') {
     return {
       status: 'paid_plan_required',
-      message: `ElevenLabs blocked Voice ID ${voiceId} (HTTP 402): ${
+      message: `ElevenLabs blocked Voice ID ${voiceId} (HTTP ${httpStatus} paid_plan_required): ${
         detailMsg || 'Free ElevenLabs API keys cannot use shared Voice Library voices via the API.'
       } Upgrade your ElevenLabs plan or clone this voice into "My Voices" to hear this exact Voice ID.`,
     };
@@ -337,24 +345,30 @@ export function classifyElevenLabsHttpError(
   if (httpStatus === 404 || detailCode === 'voice_not_found') {
     return {
       status: 'voice_not_found',
-      message: `ElevenLabs Voice ID ${voiceId} was not found on your account (HTTP 404). Make sure the exact case-sensitive ID exists and is added to "My Voices".`,
+      message: `ElevenLabs Voice ID ${voiceId} was not found on your account (HTTP ${httpStatus} voice_not_found). Make sure the exact case-sensitive ID exists and is added to "My Voices".`,
+    };
+  }
+  if (httpStatus === 429 || detailCode === 'quota_exceeded') {
+    return {
+      status: 'quota_or_rate_limit',
+      message: `ElevenLabs quota or rate limit exceeded for ${voiceId} (HTTP ${httpStatus} ${detailCode || 'rate_limit'}): ${
+        detailMsg || 'Quota exceeded or rate limit hit.'
+      }`,
     };
   }
   if (httpStatus === 401) {
     return {
       status: 'invalid_key',
-      message: `ElevenLabs API key was rejected or lacks TTS permission (HTTP 401): ${detailMsg || 'Unauthorized'}.`,
-    };
-  }
-  if (httpStatus === 429) {
-    return {
-      status: 'quota_or_rate_limit',
-      message: `ElevenLabs rate limit or character quota exceeded (HTTP 429): ${detailMsg || 'Rate limit hit'}.`,
+      message: `ElevenLabs API key was rejected or lacks TTS permission (HTTP 401 ${detailCode || 'unauthorized'}): ${
+        detailMsg || 'Unauthorized'
+      }.`,
     };
   }
   return {
     status: 'error',
-    message: `ElevenLabs returned HTTP ${httpStatus} for ${voiceId}: ${detailMsg || 'Unknown API error'}.`,
+    message: `ElevenLabs returned HTTP ${httpStatus}${detailCode ? ` (${detailCode})` : ''} for ${voiceId}: ${
+      detailMsg || 'Unknown API error'
+    }.`,
   };
 }
 
@@ -378,7 +392,7 @@ export async function verifyElevenLabsVoiceId(
   }
 
   const profile = await fetchElevenLabsNativeVoiceSettings(voiceId, apiKey);
-  const voiceSettings = buildSpeakerLockedVoiceSettings(profile);
+  const voiceSettings = buildSpeakerLockedVoiceSettings(profile, voiceId);
 
   try {
     const res = await fetch(
@@ -492,10 +506,12 @@ export function resolveFemalePreset(rawName?: string): {
     lower === 'cute' ||
     lower === 'playful' ||
     lower === 'anime' ||
-    lower === 'bubbly'
+    lower === 'bubbly' ||
+    lower === 'sweet' ||
+    lower === 'jessica'
       ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'zoya')
       : undefined) ||
-    (lower === 'mimi'
+    (lower === 'mimi' || lower === 'laura'
       ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'mimi')
       : undefined) ||
     (lower === 'pakistani' || lower === 'hira' || lower === 'pk' || lower === 'lily'
@@ -509,9 +525,6 @@ export function resolveFemalePreset(rawName?: string): {
       : undefined) ||
     (lower === 'matilda'
       ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'soft')
-      : undefined) ||
-    (lower === 'jessica'
-      ? FEMALE_VOICE_PRESETS.find((p) => p.id === 'sweet')
       : undefined);
 
   if (matched) {
@@ -727,32 +740,26 @@ async function convertViaElevenLabsSts(
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     const classified = classifyElevenLabsHttpError(res.status, errText, voiceId);
-    if (
-      (res.status === 402 || res.status === 404) &&
-      voiceId !== DEFAULT_PREMADE_ELEVENLABS_VOICE_ID
-    ) {
+    const premadeFallbackId = resolvePremadeFallbackVoiceId(voiceId);
+    if ((res.status === 402 || res.status === 404) && voiceId !== premadeFallbackId) {
       logger.warn('voicechg', classified.message);
       fallbackReason = classified.message;
-      usedVoiceId = DEFAULT_PREMADE_ELEVENLABS_VOICE_ID;
-      const fallbackRes = await requestElevenLabsSts(
-        mp3Buffer,
-        DEFAULT_PREMADE_ELEVENLABS_VOICE_ID,
-        apiKey
-      );
+      usedVoiceId = premadeFallbackId;
+      const fallbackRes = await requestElevenLabsSts(mp3Buffer, premadeFallbackId, apiKey);
       if (!fallbackRes.ok) {
         const fbErr = await fallbackRes.text().catch(() => '');
+        const fbClassified = classifyElevenLabsHttpError(fallbackRes.status, fbErr, usedVoiceId);
+        logger.error('voicechg', `ElevenLabs STS premade fallback failed: ${fbClassified.message}`);
         recordVoiceDiagnostic({
-          status: classified.status,
+          status: fbClassified.status,
           requestedVoiceId: voiceId,
           actualVoiceId: usedVoiceId,
           actualProvider: null,
           fallbackTriggered: true,
-          httpStatus: res.status,
-          message: classified.message,
+          httpStatus: fallbackRes.status,
+          message: `${classified.message} | Fallback ${fbClassified.message}`,
         });
-        throw new Error(
-          `ElevenLabs STS error (HTTP ${fallbackRes.status}): ${fbErr.slice(0, 220) || fallbackRes.statusText}`
-        );
+        throw new Error(fbClassified.message);
       }
       const arr = await fallbackRes.arrayBuffer();
       const out = Buffer.from(arr);
@@ -771,6 +778,7 @@ async function convertViaElevenLabsSts(
       return { audioBuffer: out, ext: 'mp3', usedVoiceId, fallbackReason };
     }
 
+    logger.error('voicechg', classified.message);
     recordVoiceDiagnostic({
       status: classified.status,
       requestedVoiceId: voiceId,
@@ -800,31 +808,93 @@ async function convertViaElevenLabsSts(
   return { audioBuffer: out, ext: 'mp3', usedVoiceId };
 }
 
-async function synthesizeSpeechFallbackMp3(text: string): Promise<Buffer> {
-  const clean = text.trim().slice(0, 600);
+export async function synthesizeSpeechFallbackMp3Parts(text: string): Promise<Buffer[]> {
+  const clean = text.trim().slice(0, 650);
   if (!clean) {
-    throw new Error('Could not recognize spoken words from that voice note.');
+    throw new Error('Could not synthesize voice note: text is empty.');
   }
   const lang = /[\u0600-\u06FF]/.test(clean) ? 'ur' : 'en';
-  const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
-    clean.slice(0, 180)
-  )}&tl=${encodeURIComponent(lang)}&client=tw-ob`;
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-    },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) {
-    throw new Error(`Fallback TTS returned HTTP ${res.status}`);
+  const chunks = splitTtsChunks(clean, 180);
+  const parts: Buffer[] = [];
+
+  for (const chunk of chunks) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
+      chunk
+    )}&tl=${encodeURIComponent(lang)}&client=tw-ob`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Fallback TTS returned HTTP ${res.status}`);
+    }
+    const arr = await res.arrayBuffer();
+    const buf = Buffer.from(arr);
+    if (buf.length > 0) {
+      parts.push(buf);
+    }
   }
-  const arr = await res.arrayBuffer();
-  const buf = Buffer.from(arr);
-  if (buf.length === 0) {
+
+  if (parts.length === 0) {
     throw new Error('Fallback TTS returned empty audio.');
   }
-  return buf;
+  return parts;
+}
+
+export interface WhatsAppVoiceNotePayload {
+  buffer: Buffer;
+  mimetype?: string;
+  ptt?: boolean;
+  seconds?: number;
+  waveform?: Uint8Array;
+}
+
+export async function sendWhatsAppVoiceNote(
+  sock: WASocket,
+  chatId: string,
+  voice: WhatsAppVoiceNotePayload | null | undefined,
+  options?: {
+    quoted?: WAMessage;
+    logModule?: string;
+    useDirectSend?: boolean;
+  }
+): Promise<WAMessage | undefined> {
+  const mod = options?.logModule || 'voice';
+  if (!voice || !Buffer.isBuffer(voice.buffer) || voice.buffer.length === 0) {
+    logger.error(mod, `Skipped sending voice note in ${chatId}: audio buffer is empty or invalid.`);
+    return undefined;
+  }
+
+  const mimetype = String(voice.mimetype || '').trim() || 'audio/ogg; codecs=opus';
+  const seconds = Math.max(1, Math.round(Number(voice.seconds || 1)));
+  const content = {
+    audio: voice.buffer,
+    mimetype,
+    ptt: true as const,
+    seconds,
+    ...(voice.waveform && voice.waveform.length > 0 ? { waveform: voice.waveform } : {}),
+  };
+
+  const sent = options?.useDirectSend
+    ? await sock.sendMessage(
+        chatId,
+        content,
+        options?.quoted ? { quoted: options.quoted } : undefined
+      )
+    : await pacedSendMessage(
+        sock,
+        chatId,
+        content,
+        options?.quoted ? { quoted: options.quoted } : undefined
+      );
+
+  if (sent?.key?.id) {
+    markBotGeneratedVoiceMsgId(sent.key.id);
+  }
+  return sent;
 }
 
 export interface ConvertedFemaleVoiceResult {
@@ -875,7 +945,7 @@ export async function convertVoiceNoteToFemaleVoice(params: {
 
   const normalized = await normalizeInputAudioToMp3(params.audioBuffer, params.inputMimeType);
 
-  let rawOutputBuffer: Buffer | null = null;
+  let rawOutputParts: Buffer[] = [];
   const rawOutputExt: 'mp3' | 'wav' = 'mp3';
   let provider: 'elevenlabs' | 'google_tts' = 'elevenlabs';
   let usedVoiceId: string = targetElevenLabsVoiceId;
@@ -886,7 +956,7 @@ export async function convertVoiceNoteToFemaleVoice(params: {
   if (hasEleven) {
     try {
       const sts = await convertViaElevenLabsSts(normalized.buffer, targetElevenLabsVoiceId);
-      rawOutputBuffer = sts.audioBuffer;
+      rawOutputParts = [sts.audioBuffer];
       provider = 'elevenlabs';
       usedVoiceId = sts.usedVoiceId;
       fallbackReason = sts.fallbackReason;
@@ -896,17 +966,17 @@ export async function convertVoiceNoteToFemaleVoice(params: {
     }
   }
 
-  if (!rawOutputBuffer && hasGroq) {
+  if (rawOutputParts.length === 0 && hasGroq) {
     transcript = await transcribeAudioWithGroqWhisper(normalized.buffer, normalized.mimeType);
     if (transcript) {
-      rawOutputBuffer = await synthesizeSpeechFallbackMp3(transcript);
+      rawOutputParts = await synthesizeSpeechFallbackMp3Parts(transcript);
       provider = 'google_tts';
       usedVoiceId = 'google_tts';
       fallbackReason = primaryError?.message;
     }
   }
 
-  if (!rawOutputBuffer) {
+  if (rawOutputParts.length === 0) {
     throw primaryError || new Error('Voice conversion failed: no active voice synthesis provider succeeded.');
   }
 
@@ -915,7 +985,10 @@ export async function convertVoiceNoteToFemaleVoice(params: {
     throw new Error('FFmpeg is required to encode converted audio into WhatsApp OGG/Opus PTT voice note.');
   }
 
-  const pttVoice = await convertAudioPartsToWhatsAppVoice([rawOutputBuffer], rawOutputExt);
+  const pttVoice = await convertAudioPartsToWhatsAppVoice(rawOutputParts, rawOutputExt);
+  if (!pttVoice.buffer || pttVoice.buffer.length === 0) {
+    throw new Error('FFmpeg produced an empty OGG/Opus voice note buffer.');
+  }
 
   const label = fallbackReason
     ? `Fallback (${usedVoiceId})`

@@ -122,18 +122,51 @@ const SOURCE_FILES = [
   'README.md',
 ];
 
+function parseCliArgs(argv: string[]): { cliPort: number; cliHost: string } {
+  let cliPort = 0;
+  let cliHost = '';
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = String(argv[i] || '');
+    if (arg === '--port' || arg === '-p') {
+      const next = Number(argv[i + 1] || 0);
+      if (Number.isInteger(next) && next > 0 && next <= 65535) {
+        cliPort = next;
+        i += 1;
+      }
+    } else if (arg.startsWith('--port=')) {
+      const next = Number(arg.slice('--port='.length));
+      if (Number.isInteger(next) && next > 0 && next <= 65535) {
+        cliPort = next;
+      }
+    } else if (arg === '--host' || arg === '-H') {
+      const next = String(argv[i + 1] || '').trim();
+      if (next && !next.startsWith('-')) {
+        cliHost = next;
+        i += 1;
+      }
+    } else if (arg.startsWith('--host=')) {
+      const next = arg.slice('--host='.length).trim();
+      if (next) {
+        cliHost = next;
+      }
+    }
+  }
+  return { cliPort, cliHost };
+}
+
 async function startServer(): Promise<void> {
   const app = express();
+  const { cliPort, cliHost } = parseCliArgs(process.argv.slice(2));
   const envPort = Number(process.env.PORT || 0);
   const nginxPort = Number(process.env.NGINX_PORT || 0);
   const defaultAppPort = Number(process.env.DEFAULT_APP_PORT || 3000);
   const defaultProdPort = process.env.FLY_APP_NAME ? 8080 : defaultAppPort;
-  const host = process.env.HOST?.trim() || '0.0.0.0';
+  const host = cliHost || process.env.HOST?.trim() || '0.0.0.0';
   const hasExplicitProdPort = envPort > 0 && envPort !== nginxPort;
   const isDev =
     process.env.NODE_ENV === 'development' ||
-    (process.env.NODE_ENV !== 'production' && !hasExplicitProdPort);
-  const port = isDev ? defaultAppPort : hasExplicitProdPort ? envPort : defaultProdPort;
+    (process.env.NODE_ENV !== 'production' && (cliPort > 0 || !hasExplicitProdPort));
+  const port = cliPort > 0 ? cliPort : isDev ? defaultAppPort : hasExplicitProdPort ? envPort : defaultProdPort;
 
   app.set('trust proxy', true);
   app.use(express.json({ limit: '35mb' }));
@@ -170,15 +203,24 @@ async function startServer(): Promise<void> {
     });
 
   let viteMiddleware: express.RequestHandler | null = null;
-  if (isDev) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
-    });
-    viteInstance = vite;
-    viteMiddleware = vite.middlewares;
-  }
+  let viteInitError: Error | null = null;
+  const viteReadyPromise: Promise<void> = isDev
+    ? import('vite')
+        .then(({ createServer: createViteServer }) =>
+          createViteServer({
+            server: { middlewareMode: true, hmr: false, ws: false },
+            appType: 'spa',
+          })
+        )
+        .then((vite) => {
+          viteInstance = vite;
+          viteMiddleware = vite.middlewares;
+        })
+        .catch((err) => {
+          viteInitError = err instanceof Error ? err : new Error(String(err));
+          logger.error('server', `Vite middleware failed to initialize: ${viteInitError.message}`);
+        })
+    : Promise.resolve();
 
   app.use('/api', async (req, res, next) => {
     if (req.path === '/health') {
@@ -1997,27 +2039,49 @@ async function startServer(): Promise<void> {
   });
 
   // Mount Vite in dev or serve built static files in production
-  if (isDev && viteMiddleware) {
-    app.use(viteMiddleware);
+  if (isDev) {
+    app.use(async (req, res, next) => {
+      if (!viteMiddleware && !viteInitError) {
+        await viteReadyPromise;
+      }
+      if (viteMiddleware) {
+        return viteMiddleware(req, res, next);
+      }
+      const distIndex = path.resolve(process.cwd(), 'dist', 'index.html');
+      if (fs.existsSync(distIndex)) {
+        return res.sendFile(distIndex);
+      }
+      return res
+        .status(503)
+        .type('text/plain')
+        .send(viteInitError ? `Dev bundler error: ${viteInitError.message}` : 'Starting dev server...');
+    });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      const distIndex = path.join(distDir, 'index.html');
+      if (!fs.existsSync(distIndex)) {
+        return res.status(503).type('text/plain').send('Frontend build not found (run npm run build).');
+      }
+      return res.sendFile(distIndex);
     });
   }
 
+  let shuttingDown = false;
   let bindRetries = 0;
   const httpServer = app.listen(port, host, () => {
     logger.info('server', `FADI KING MD Control Board running on http://${host}:${port}`);
   });
   httpServer.on('error', (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EADDRINUSE' && bindRetries < 5) {
+    if (err.code === 'EADDRINUSE' && !shuttingDown && bindRetries < 25) {
       bindRetries += 1;
-      logger.warn('server', `Port ${port} busy, retrying bind (${bindRetries}/5)...`);
+      logger.warn('server', `Port ${port} busy, retrying bind (${bindRetries}/25)...`);
       setTimeout(() => {
-        httpServer.listen(port, host);
-      }, 350);
+        if (!shuttingDown) {
+          httpServer.listen(port, host);
+        }
+      }, 300);
       return;
     }
     logger.error('server', `HTTP server failed to bind ${host}:${port}: ${err.message}`);
@@ -2027,29 +2091,36 @@ async function startServer(): Promise<void> {
   httpServer.headersTimeout = 66_000;
   httpServer.maxRequestsPerSocket = 0;
 
-  let shuttingDown = false;
   const gracefulShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    logger.info('server', `Received ${signal}. Closing WhatsApp sockets & flushing database cleanly before exit...`);
+    logger.info('server', `Received ${signal}. Releasing HTTP port & flushing state before exit...`);
+    const forceExitTimer = setTimeout(() => process.exit(0), 1500);
+    if (typeof forceExitTimer.unref === 'function') {
+      forceExitTimer.unref();
+    }
+
+    try {
+      httpServer.closeIdleConnections?.();
+      httpServer.closeAllConnections?.();
+      httpServer.close();
+    } catch {
+      // Ignore HTTP server close error on shutdown
+    }
+    void viteInstance?.close().catch(() => {});
     try {
       closeAllSocketsGracefully();
     } catch {
       // Ignore socket close error on shutdown
     }
     try {
-      await flushMongoAuthWrites(1500);
-      await flushDatabaseWrites(1500);
+      await Promise.allSettled([flushMongoAuthWrites(800), flushDatabaseWrites(800)]);
       await closeDatabase();
     } catch {
       // Ignore database close error on shutdown
     }
-    void viteInstance?.close().catch(() => {});
-    httpServer.closeIdleConnections?.();
-    httpServer.close(() => {
-      process.exit(0);
-    });
-    setTimeout(() => process.exit(0), 600).unref();
+    clearTimeout(forceExitTimer);
+    process.exit(0);
   };
 
   process.once('SIGTERM', () => {

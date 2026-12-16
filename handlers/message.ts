@@ -48,11 +48,13 @@ import { vipStore } from '../utils/vipStore.ts';
 import {
   consumeOneShotVoiceChg,
   convertVoiceNoteToFemaleVoice,
+  getLastVoiceDiagnostic,
   isBotGeneratedVoiceMsgId,
   isReplyToConvertedVoiceSource,
   markBotGeneratedVoiceMsgId,
   markVoiceChgSourceReplyHandled,
   releaseVoiceChgMsg,
+  sendWhatsAppVoiceNote,
   tryLockVoiceChgMsg,
 } from '../utils/voiceChanger.ts';
 import {
@@ -631,20 +633,12 @@ export async function handleIncomingMessage(
               explicitPresetRequested: Boolean(oneShot.preset),
             });
             markVoiceChgSourceReplyHandled(incomingMsgId);
-            const sent = await pacedSendMessage(
-              sock,
-              chatId,
-              {
-                audio: converted.buffer,
-                mimetype: converted.mimetype,
-                ptt: true,
-                seconds: converted.seconds,
-                ...(converted.waveform ? { waveform: converted.waveform } : {}),
-              },
-              { quoted: msg }
-            );
-            if (sent?.key?.id) {
-              markBotGeneratedVoiceMsgId(sent.key.id);
+            const sent = await sendWhatsAppVoiceNote(sock, chatId, converted, {
+              quoted: msg,
+              logModule: 'voicechg',
+            });
+            if (!sent) {
+              throw new Error('Voice conversion produced empty or invalid audio.');
             }
             if (msg.key.id) {
               void pacedSendMessage(
@@ -959,30 +953,22 @@ export async function handleIncomingMessage(
 
           if (wantsVoiceOutput) {
             const voiceNote = await voicePromise;
-            if (voiceNote && voiceNote.buffer.length > 0) {
-              const sentVoice = await pacedSendMessage(
-                sock,
-                chatId,
-                {
-                  audio: voiceNote.buffer,
-                  mimetype: voiceNote.mimetype,
-                  ptt: true,
-                  ...(voiceNote.seconds ? { seconds: voiceNote.seconds } : {}),
-                  ...(voiceNote.waveform ? { waveform: voiceNote.waveform } : {}),
-                },
-                { quoted: msg }
-              );
+            if (voiceNote && Buffer.isBuffer(voiceNote.buffer) && voiceNote.buffer.length > 0) {
+              const sentVoice = await sendWhatsAppVoiceNote(sock, chatId, voiceNote, {
+                quoted: msg,
+                logModule: 'assistant',
+              });
               if (sentVoice?.key?.id) {
-                markBotGeneratedVoiceMsgId(sentVoice.key.id);
                 rememberAiBotSentMsgId(sentVoice.key.id);
               }
               if (!wantsTextOutput && isGroup) {
                 recordChatMessage(chatId, 'bot@assistant', 'Fadi King Assistant', '[Generated Image + Voice Reply]');
               }
-            } else if (!wantsTextOutput) {
-              logger.warn(
+            } else {
+              const diag = getLastVoiceDiagnostic();
+              logger.error(
                 'assistant',
-                `Voice synthesis produced no audio in ${chatId} under strict voice_only mode; text caption blocked.`
+                `Image voice intro failed in ${chatId} (${diag.httpStatus ? `HTTP ${diag.httpStatus}` : diag.status}): ${diag.message}`
               );
             }
           }
@@ -1058,21 +1044,12 @@ export async function handleIncomingMessage(
 
         if (wantsVoiceForReply) {
           const voiceNote = await voicePromise;
-          if (voiceNote && voiceNote.buffer.length > 0) {
-            const sentVoice = await pacedSendMessage(
-              sock,
-              chatId,
-              {
-                audio: voiceNote.buffer,
-                mimetype: voiceNote.mimetype,
-                ptt: true,
-                ...(voiceNote.seconds ? { seconds: voiceNote.seconds } : {}),
-                ...(voiceNote.waveform ? { waveform: voiceNote.waveform } : {}),
-              },
-              { quoted: msg }
-            );
+          if (voiceNote && Buffer.isBuffer(voiceNote.buffer) && voiceNote.buffer.length > 0) {
+            const sentVoice = await sendWhatsAppVoiceNote(sock, chatId, voiceNote, {
+              quoted: msg,
+              logModule: 'assistant',
+            });
             if (sentVoice?.key?.id) {
-              markBotGeneratedVoiceMsgId(sentVoice.key.id);
               rememberAiBotSentMsgId(sentVoice.key.id);
             }
             if (!wantsTextForReply && isGroup) {
@@ -1082,27 +1059,34 @@ export async function handleIncomingMessage(
               'assistant',
               `Replied in ${chatId} (${isAudioInput ? 'audio-to-audio' : outputMode}: ${voiceNote.provider} voice ${voiceNote.voiceId})`
             );
-          } else if (isAudioInput && outputMode === 'text_only') {
-            // If incoming audio-to-audio voice synthesis fails under text_only, still deliver text response
-            const sentFallbackText = await sendWithTimeout(
-              sock,
-              chatId,
-              {
-                text: finalText,
-                ...(isGroup && mentionJid ? { mentions: [mentionJid] } : {}),
-              },
-              { quoted: msg }
-            );
-            if (sentFallbackText?.key?.id) {
-              rememberAiBotSentMsgId(sentFallbackText.key.id);
-            }
-          } else if (!wantsTextForReply) {
-            logger.warn(
-              'assistant',
-              `Voice synthesis produced no audio in ${chatId} under strict voice_only mode; text fallback blocked.`
-            );
           } else {
-            logger.cmd('assistant', `Replied in ${chatId} (both mode: text delivered, voice unavailable)`);
+            const diag = getLastVoiceDiagnostic();
+            logger.error(
+              'assistant',
+              `Voice generation returned no valid audio in ${chatId} (${diag.httpStatus ? `HTTP ${diag.httpStatus}` : diag.status}): ${diag.message}`
+            );
+            if (isAudioInput && outputMode === 'text_only') {
+              // If incoming audio-to-audio voice synthesis fails under text_only, still deliver text response
+              const sentFallbackText = await sendWithTimeout(
+                sock,
+                chatId,
+                {
+                  text: finalText,
+                  ...(isGroup && mentionJid ? { mentions: [mentionJid] } : {}),
+                },
+                { quoted: msg }
+              );
+              if (sentFallbackText?.key?.id) {
+                rememberAiBotSentMsgId(sentFallbackText.key.id);
+              }
+            } else if (!wantsTextForReply) {
+              logger.warn(
+                'assistant',
+                `Voice synthesis produced no audio in ${chatId} under strict voice_only mode; text fallback blocked.`
+              );
+            } else {
+              logger.cmd('assistant', `Replied in ${chatId} (both mode: text delivered, voice unavailable)`);
+            }
           }
         } else {
           logger.cmd('assistant', `Replied in ${chatId} (strict text_only mode)`);

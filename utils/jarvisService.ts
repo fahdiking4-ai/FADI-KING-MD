@@ -18,6 +18,7 @@ import {
   buildSpeakerLockedVoiceSettings,
   classifyElevenLabsHttpError,
   DEFAULT_ELEVENLABS_VOICE_ID,
+  DEFAULT_PREMADE_ELEVENLABS_VOICE_ID,
   fetchElevenLabsNativeVoiceSettings,
   getLastVoiceDiagnostic,
   isValidElevenLabsVoiceId,
@@ -25,13 +26,15 @@ import {
   recordVoiceDiagnostic,
   resolveActiveElevenLabsVoiceId,
   resolveElevenLabsApiKey,
+  resolvePremadeFallbackVoiceId,
+  synthesizeSpeechFallbackMp3Parts,
   VIDEO_STYLE_VOICE_IDS,
   type VoiceDiagnosticState,
 } from './voiceChanger.ts';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 
 export const DEFAULT_JARVIS_FEMALE_VOICE_ID = DEFAULT_ELEVENLABS_VOICE_ID; // Active ElevenLabs Female Voice ID (hO2yZ8lxM3axUxL8OeKX)
-export const PREMADE_FEMALE_FALLBACK_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL'; // Premade female fallback if account plan blocks library voices
+export const PREMADE_FEMALE_FALLBACK_VOICE_ID = DEFAULT_PREMADE_ELEVENLABS_VOICE_ID; // Premade female fallback if account plan blocks library voices
 
 export const FADI_KING_PROMO_TEXT = [
   'یہ سروس فادی کنگ کی طرف سے پیش کی گئی تھی۔ اگر آپ کو مزید ایسی پرو ایپس یا ٹولز چاہیے تو فادی کنگ کا آفیشل سٹور وزٹ کریں: https://fadi-king-store11.vercel.app/',
@@ -333,11 +336,11 @@ function cleanTextForFemaleSpeech(rawText: string, includePromo = false): string
 
 export interface JarvisVoiceResult {
   buffer: Buffer;
-  mimetype: string;
-  ptt: boolean;
-  seconds?: number;
-  waveform?: Uint8Array;
-  provider: 'elevenlabs';
+  mimetype: 'audio/ogg; codecs=opus';
+  ptt: true;
+  seconds: number;
+  waveform: Uint8Array;
+  provider: 'elevenlabs' | 'google_tts';
   voiceId: string;
   fallbackTriggered?: boolean;
   voiceErrorReason?: string;
@@ -373,16 +376,19 @@ export async function synthesizeJarvisFemaleVoice(
   opts: { includePromo?: boolean } = {}
 ): Promise<JarvisVoiceResult | null> {
   const speechText = cleanTextForFemaleSpeech(replyText, Boolean(opts.includePromo));
-  if (!speechText) return null;
+  if (!speechText) {
+    logger.warn('assistant', 'Skipped voice synthesis: reply text had no speakable words.');
+    return null;
+  }
 
   await vipStore.refreshRuntimeApiKeysLive();
 
   const elevenKey = resolveElevenLabsApiKey();
   const preferredVoiceId = resolveJarvisVoiceId();
 
-  let rawAudioBuffer: Buffer | null = null;
-  let audioExt: 'mp3' | 'wav' = 'mp3';
-  const usedProvider: 'elevenlabs' = 'elevenlabs';
+  let rawAudioParts: Buffer[] = [];
+  const audioExt: 'mp3' | 'wav' = 'mp3';
+  let usedProvider: 'elevenlabs' | 'google_tts' = 'elevenlabs';
   let usedVoiceId = preferredVoiceId;
   let fallbackTriggered = false;
   let elevenErrorMessage = '';
@@ -399,15 +405,28 @@ export async function synthesizeJarvisFemaleVoice(
         elevenErrorMessage = classified.message;
         elevenStatus = classified.status;
         elevenHttpStatus = res.status;
-        logger.warn('assistant', classified.message);
+        logger.error('assistant', `ElevenLabs primary TTS failed (HTTP ${res.status}): ${classified.message}`);
 
-        if (
-          (res.status === 402 || res.status === 404) &&
-          preferredVoiceId !== PREMADE_FEMALE_FALLBACK_VOICE_ID
-        ) {
+        const premadeFallbackId = resolvePremadeFallbackVoiceId(preferredVoiceId);
+        if ((res.status === 402 || res.status === 404) && preferredVoiceId !== premadeFallbackId) {
           fallbackTriggered = true;
-          usedVoiceId = PREMADE_FEMALE_FALLBACK_VOICE_ID;
-          res = await callElevenLabsTtsApi(speechText, PREMADE_FEMALE_FALLBACK_VOICE_ID, elevenKey);
+          usedVoiceId = premadeFallbackId;
+          logger.warn(
+            'assistant',
+            `Retrying ElevenLabs TTS with allowed premade female voice ${premadeFallbackId} after HTTP ${res.status} on ${preferredVoiceId}.`
+          );
+          res = await callElevenLabsTtsApi(speechText, premadeFallbackId, elevenKey);
+          if (!res.ok) {
+            const fbErrBody = await res.text().catch(() => '');
+            const fbClassified = classifyElevenLabsHttpError(res.status, fbErrBody, premadeFallbackId);
+            elevenHttpStatus = res.status;
+            elevenStatus = fbClassified.status;
+            elevenErrorMessage = `${classified.message} | Premade fallback (${premadeFallbackId}) HTTP ${res.status}: ${fbClassified.message}`;
+            logger.error(
+              'assistant',
+              `ElevenLabs premade fallback TTS failed (HTTP ${res.status}): ${fbClassified.message}`
+            );
+          }
         }
       }
 
@@ -415,8 +434,8 @@ export async function synthesizeJarvisFemaleVoice(
         const arr = await res.arrayBuffer();
         const buf = Buffer.from(arr);
         if (buf.length > 0) {
-          rawAudioBuffer = buf;
-          audioExt = 'mp3';
+          rawAudioParts = [buf];
+          usedProvider = 'elevenlabs';
           recordVoiceDiagnostic({
             status: fallbackTriggered && elevenStatus ? elevenStatus : 'ok',
             requestedVoiceId: preferredVoiceId,
@@ -428,65 +447,93 @@ export async function synthesizeJarvisFemaleVoice(
               ? elevenErrorMessage
               : `Voice ID ${usedVoiceId} synthesized audio cleanly via ElevenLabs.`,
           });
+        } else {
+          elevenErrorMessage = `ElevenLabs TTS returned HTTP ${res.status} with an empty audio stream for ${usedVoiceId}.`;
+          elevenStatus = 'error';
+          elevenHttpStatus = res.status;
+          logger.error('assistant', elevenErrorMessage);
         }
-      } else if (fallbackTriggered) {
-        const fbErr = await res.text().catch(() => '');
-        logger.warn(
-          'assistant',
-          `ElevenLabs premade fallback (${usedVoiceId}) returned HTTP ${res.status}: ${fbErr.slice(0, 180) || res.statusText}`
-        );
       }
     } catch (elErr) {
-      elevenErrorMessage = `ElevenLabs TTS request failed: ${(elErr as Error).message}`;
+      elevenErrorMessage = `ElevenLabs TTS request failed for ${usedVoiceId}: ${(elErr as Error).message}`;
       elevenStatus = 'error';
-      logger.warn('assistant', elevenErrorMessage);
+      logger.error('assistant', elevenErrorMessage);
     }
   } else {
     elevenStatus = 'missing_key';
     elevenErrorMessage = 'ELEVENLABS_API_KEY is not configured.';
+    logger.warn('assistant', elevenErrorMessage);
   }
 
-  if (!rawAudioBuffer) {
-    if (elevenStatus) {
+  // Fallback to Google TTS (same reliable fallback path as .voicechg) when ElevenLabs fails (e.g. 402/401/429/missing key)
+  if (rawAudioParts.length === 0) {
+    try {
+      rawAudioParts = await synthesizeSpeechFallbackMp3Parts(speechText);
+      usedProvider = 'google_tts';
+      fallbackTriggered = true;
+      usedVoiceId = 'google_tts';
+      logger.warn(
+        'assistant',
+        `Using fallback TTS audio after ElevenLabs failure (${elevenHttpStatus ? `HTTP ${elevenHttpStatus}` : elevenStatus || 'unavailable'}): ${elevenErrorMessage}`
+      );
+      if (elevenStatus) {
+        recordVoiceDiagnostic({
+          status: elevenStatus,
+          requestedVoiceId: preferredVoiceId,
+          actualVoiceId: 'google_tts',
+          actualProvider: 'google_tts',
+          fallbackTriggered: true,
+          httpStatus: elevenHttpStatus,
+          message: elevenErrorMessage || 'Switched to fallback TTS provider.',
+        });
+      }
+    } catch (fbTtsErr) {
+      const fbMsg = `Fallback TTS also failed after ElevenLabs error (${elevenErrorMessage || 'none'}): ${(fbTtsErr as Error).message}`;
+      logger.error('assistant', fbMsg);
       recordVoiceDiagnostic({
-        status: elevenStatus,
+        status: elevenStatus || 'error',
         requestedVoiceId: preferredVoiceId,
         actualVoiceId: usedVoiceId,
         actualProvider: null,
         fallbackTriggered,
         httpStatus: elevenHttpStatus,
-        message: elevenErrorMessage || 'No voice provider succeeded.',
+        message: fbMsg,
       });
+      return null;
     }
+  }
+
+  const hasFfmpeg = await isFfmpegAvailable();
+  if (!hasFfmpeg) {
+    logger.error(
+      'assistant',
+      'FFmpeg is unavailable; refusing to send raw audio as WhatsApp PTT voice note.'
+    );
     return null;
   }
 
   try {
-    if (await isFfmpegAvailable()) {
-      const voice = await convertAudioPartsToWhatsAppVoice([rawAudioBuffer], audioExt);
-      return {
-        buffer: voice.buffer,
-        mimetype: 'audio/ogg; codecs=opus',
-        ptt: true,
-        seconds: voice.seconds,
-        waveform: voice.waveform,
-        provider: usedProvider,
-        voiceId: usedVoiceId,
-        fallbackTriggered,
-        ...(elevenErrorMessage ? { voiceErrorReason: elevenErrorMessage } : {}),
-      };
+    const voice = await convertAudioPartsToWhatsAppVoice(rawAudioParts, audioExt);
+    if (!voice?.buffer || voice.buffer.length === 0) {
+      logger.error('assistant', 'FFmpeg OGG/Opus conversion produced an empty voice note buffer.');
+      return null;
     }
+    return {
+      buffer: voice.buffer,
+      mimetype: 'audio/ogg; codecs=opus',
+      ptt: true,
+      seconds: voice.seconds,
+      waveform: voice.waveform,
+      provider: usedProvider,
+      voiceId: usedVoiceId,
+      fallbackTriggered,
+      ...(elevenErrorMessage ? { voiceErrorReason: elevenErrorMessage } : {}),
+    };
   } catch (ffmpegErr) {
-    logger.warn('assistant', `FFmpeg OGG/Opus encode failed, sending raw audio: ${(ffmpegErr as Error).message}`);
+    logger.error(
+      'assistant',
+      `FFmpeg OGG/Opus encode failed (${usedProvider} / ${usedVoiceId}): ${(ffmpegErr as Error).message}`
+    );
+    return null;
   }
-
-  return {
-    buffer: rawAudioBuffer,
-    mimetype: audioExt === 'mp3' ? 'audio/mpeg' : 'audio/wav',
-    ptt: true,
-    provider: usedProvider,
-    voiceId: usedVoiceId,
-    fallbackTriggered,
-    ...(elevenErrorMessage ? { voiceErrorReason: elevenErrorMessage } : {}),
-  };
 }

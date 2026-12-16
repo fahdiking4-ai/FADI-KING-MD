@@ -89,6 +89,7 @@ import {
   resolveActiveElevenLabsVoiceId,
   resolveElevenLabsApiKey,
   resolveFemalePreset,
+  sendWhatsAppVoiceNote,
 } from '../utils/voiceChanger.ts';
 import type { BotCommand, CommandContext } from './types.ts';
 
@@ -2746,19 +2747,13 @@ export const mediaCommands: BotCommand[] = [
         });
 
         markVoiceChgSourceReplyHandled(ctx.msg.key?.id);
-        const sent = await ctx.sock.sendMessage(
-          ctx.chatId,
-          {
-            audio: converted.buffer,
-            mimetype: converted.mimetype,
-            ptt: true,
-            seconds: converted.seconds,
-            ...(converted.waveform ? { waveform: converted.waveform } : {}),
-          },
-          { quoted: ctx.msg }
-        );
-        if (sent?.key?.id) {
-          markBotGeneratedVoiceMsgId(sent.key.id);
+        const sent = await sendWhatsAppVoiceNote(ctx.sock, ctx.chatId, converted, {
+          quoted: ctx.msg,
+          logModule: 'voicechg',
+          useDirectSend: true,
+        });
+        if (!sent) {
+          throw new Error('Voice conversion produced empty or invalid audio.');
         }
         if (ctx.msg.key) {
           void ctx.sock.sendMessage(ctx.chatId, { react: { text: '✅', key: ctx.msg.key } }).catch(() => {});

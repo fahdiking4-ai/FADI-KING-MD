@@ -935,7 +935,7 @@ export function detectMediaType(message: proto.IMessage | null | undefined): 'im
   return 'unknown';
 }
 
-function splitTtsChunks(text: string, maxLen = 180): string[] {
+export function splitTtsChunks(text: string, maxLen = 180): string[] {
   const words = text.trim().split(/\s+/);
   const chunks: string[] = [];
   let current = '';
