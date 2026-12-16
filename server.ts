@@ -72,7 +72,6 @@ import { vipStore, type VipTier } from './utils/vipStore.ts';
 import {
   DEFAULT_JARVIS_FEMALE_VOICE_ID,
   getJarvisStatusSummary,
-  synthesizeElevenLabsPreviewAudio,
 } from './utils/jarvisService.ts';
 import { FEMALE_VOICE_PRESETS, verifyElevenLabsVoiceId } from './utils/voiceChanger.ts';
 
@@ -521,8 +520,6 @@ async function startServer(): Promise<void> {
       elevenLabsSource: summary.elevenLabsSource,
       elevenLabsVoiceId: summary.voiceId || DEFAULT_JARVIS_FEMALE_VOICE_ID,
       voiceIdSource: summary.voiceIdSource,
-      jarvisVoiceId: summary.jarvisVoiceId || DEFAULT_JARVIS_FEMALE_VOICE_ID,
-      jarvisVoiceIdSource: summary.jarvisVoiceIdSource,
       voiceDiagnostic: summary.voiceDiagnostic,
       savedVoiceIds: vipStore.listSavedVoiceIds(),
       presetVoices: FEMALE_VOICE_PRESETS.map((p) => ({
@@ -707,21 +704,14 @@ async function startServer(): Promise<void> {
     const clearGroq = Boolean(body.clearGroqApiKey);
     const clearElevenLabs = Boolean(body.clearElevenLabsApiKey);
     const clearVoiceId = Boolean(body.clearElevenLabsVoiceId);
-    const clearJarvisVoiceId = Boolean(body.clearJarvisVoiceId);
-    const voiceMode: 'command' | 'jarvis' =
-      body.voiceMode === 'jarvis' ? 'jarvis' : 'command';
 
     const rawGroq = typeof body.groqApiKey === 'string' ? stripKeyQuotes(body.groqApiKey) : '';
     const rawElevenLabs =
       typeof body.elevenLabsApiKey === 'string' ? stripKeyQuotes(body.elevenLabsApiKey) : '';
     const rawVoiceId =
       typeof body.elevenLabsVoiceId === 'string' ? stripKeyQuotes(body.elevenLabsVoiceId) : '';
-    const rawJarvisVoiceId =
-      typeof body.jarvisVoiceId === 'string' ? stripKeyQuotes(body.jarvisVoiceId) : '';
     const rawVoiceLabel =
       typeof body.voiceLabel === 'string' ? body.voiceLabel.trim().slice(0, 48) : '';
-    const rawJarvisVoiceLabel =
-      typeof body.jarvisVoiceLabel === 'string' ? body.jarvisVoiceLabel.trim().slice(0, 48) : '';
     const rawAddVoiceId =
       typeof body.addVoiceId === 'string' ? stripKeyQuotes(body.addVoiceId) : '';
     const rawAddVoiceLabel =
@@ -762,15 +752,6 @@ async function startServer(): Promise<void> {
         });
       }
     }
-    if (!clearJarvisVoiceId && rawJarvisVoiceId) {
-      if (!/^[A-Za-z0-9_-]{10,60}$/.test(rawJarvisVoiceId)) {
-        return res.status(400).json({
-          ok: false,
-          error:
-            'JARVIS Voice ID must be 10–60 alphanumeric, hyphen, or underscore characters.',
-        });
-      }
-    }
     if (rawAddVoiceId && !/^[A-Za-z0-9_-]{10,60}$/.test(rawAddVoiceId)) {
       return res.status(400).json({
         ok: false,
@@ -790,10 +771,7 @@ async function startServer(): Promise<void> {
       groqApiKey?: string | null;
       elevenLabsApiKey?: string | null;
       elevenLabsVoiceId?: string | null;
-      jarvisVoiceId?: string | null;
       voiceLabel?: string;
-      jarvisVoiceLabel?: string;
-      voiceMode?: 'command' | 'jarvis';
       addVoiceId?: string;
       addVoiceLabel?: string;
       activateAddedVoice?: boolean;
@@ -803,10 +781,6 @@ async function startServer(): Promise<void> {
       activateEditedVoice?: boolean;
       removeVoiceId?: string;
     } = {};
-
-    if (body.voiceMode === 'jarvis' || body.voiceMode === 'command') {
-      keyPatch.voiceMode = voiceMode;
-    }
 
     if (clearGroq) {
       keyPatch.groqApiKey = null;
@@ -826,15 +800,6 @@ async function startServer(): Promise<void> {
       keyPatch.elevenLabsVoiceId = rawVoiceId;
       if (rawVoiceLabel) {
         keyPatch.voiceLabel = rawVoiceLabel;
-      }
-    }
-
-    if (clearJarvisVoiceId) {
-      keyPatch.jarvisVoiceId = null;
-    } else if (rawJarvisVoiceId) {
-      keyPatch.jarvisVoiceId = rawJarvisVoiceId;
-      if (rawJarvisVoiceLabel) {
-        keyPatch.jarvisVoiceLabel = rawJarvisVoiceLabel;
       }
     }
 
@@ -933,22 +898,12 @@ async function startServer(): Promise<void> {
     if (
       effectiveLiveVoiceId &&
       (keyPatch.elevenLabsVoiceId !== undefined ||
-        (keyPatch.addVoiceId !== undefined && activateAddedVoice && voiceMode === 'command') ||
-        (keyPatch.editVoiceNewId !== undefined && activateEditedVoice && voiceMode === 'command') ||
+        (keyPatch.addVoiceId !== undefined && activateAddedVoice) ||
+        (keyPatch.editVoiceNewId !== undefined && activateEditedVoice) ||
         keyPatch.removeVoiceId !== undefined)
     ) {
       railwayVars.ELEVENLABS_VOICE_ID = effectiveLiveVoiceId;
       railwayVars.ELEVENLABS_FEMALE_VOICE_ID = effectiveLiveVoiceId;
-    }
-    const effectiveJarvisVoiceId = savedRuntimeKeys.jarvisVoiceId;
-    if (
-      effectiveJarvisVoiceId &&
-      (keyPatch.jarvisVoiceId !== undefined ||
-        (keyPatch.addVoiceId !== undefined && activateAddedVoice && voiceMode === 'jarvis') ||
-        (keyPatch.editVoiceNewId !== undefined && activateEditedVoice && voiceMode === 'jarvis') ||
-        keyPatch.removeVoiceId !== undefined)
-    ) {
-      railwayVars.JARVIS_ELEVENLABS_VOICE_ID = effectiveJarvisVoiceId;
     }
     if (cfgPatch.jarvisOutputMode !== undefined) {
       railwayVars.JARVIS_OUTPUT_MODE = updatedConfig.jarvisOutputMode;
@@ -967,24 +922,18 @@ async function startServer(): Promise<void> {
 
     if (
       keyPatch.elevenLabsVoiceId !== undefined ||
-      keyPatch.jarvisVoiceId !== undefined ||
       (keyPatch.addVoiceId !== undefined && activateAddedVoice) ||
       (keyPatch.editVoiceNewId !== undefined && activateEditedVoice) ||
       keyPatch.removeVoiceId !== undefined ||
       keyPatch.elevenLabsApiKey !== undefined
     ) {
-      const verifyTarget =
-        keyPatch.jarvisVoiceId ||
-        (voiceMode === 'jarvis' ? keyPatch.addVoiceId || keyPatch.editVoiceNewId : undefined);
-      await verifyElevenLabsVoiceId(
-        typeof verifyTarget === 'string' && verifyTarget ? verifyTarget : undefined
-      ).catch(() => undefined);
+      await verifyElevenLabsVoiceId().catch(() => undefined);
     }
 
     const aiSettings = buildAdminAiSettingsPayload();
     logger.info(
       'aiSettings',
-      `Admin updated AI configuration (outputMode=${aiSettings.jarvisOutputMode}, ib=${aiSettings.ibAssistantEnabled}, groq=${aiSettings.groqSource}, elevenLabs=${aiSettings.elevenLabsSource}, commandVoice=${aiSettings.elevenLabsVoiceId}, jarvisVoice=${aiSettings.jarvisVoiceId}, mongoPersisted=${mongoPersisted})`
+      `Admin updated AI configuration (outputMode=${aiSettings.jarvisOutputMode}, ib=${aiSettings.ibAssistantEnabled}, groq=${aiSettings.groqSource}, elevenLabs=${aiSettings.elevenLabsSource}, voiceId=${aiSettings.elevenLabsVoiceId}, mongoPersisted=${mongoPersisted})`
     );
 
     return res.json({
@@ -1018,54 +967,6 @@ async function startServer(): Promise<void> {
       ok: diagnostic.status === 'ok',
       diagnostic,
       aiSettings,
-    });
-  });
-
-  app.post('/api/admin/ai-settings/preview-voice', requireAdmin, async (req, res) => {
-    const mode = req.body?.mode === 'jarvis' ? 'jarvis' : 'command';
-    const rawVoiceId =
-      typeof req.body?.voiceId === 'string'
-        ? stripKeyQuotes(req.body.voiceId)
-        : typeof req.body?.elevenLabsVoiceId === 'string'
-          ? stripKeyQuotes(req.body.elevenLabsVoiceId)
-          : '';
-    await vipStore.refreshRuntimeApiKeysLive();
-    const currentSettings = buildAdminAiSettingsPayload();
-    const targetVoiceId =
-      rawVoiceId ||
-      (mode === 'jarvis'
-        ? currentSettings.jarvisVoiceId
-        : currentSettings.elevenLabsVoiceId);
-
-    const customText =
-      typeof req.body?.text === 'string' && req.body.text.trim()
-        ? req.body.text.trim()
-        : mode === 'jarvis'
-          ? 'Assalam o alaikum, kya scene hai? Main bilkul theek hoon, batao kya help chahiye?'
-          : 'Han bilkul, koi tension nahi! Bolo kya kaam hai, main abhi kar deti hoon.';
-
-    const result = await synthesizeElevenLabsPreviewAudio({
-      voiceId: targetVoiceId,
-      text: customText,
-    });
-
-    if (!result.ok) {
-      return res.status(400).json({
-        ok: false,
-        mode,
-        voiceId: result.voiceId,
-        previewText: result.previewText,
-        error: result.error || 'Voice preview failed.',
-      });
-    }
-
-    return res.json({
-      ok: true,
-      mode,
-      voiceId: result.voiceId,
-      previewText: result.previewText,
-      mimeType: result.mimeType,
-      audioBase64: result.audioBase64,
     });
   });
 

@@ -65,8 +65,6 @@ export interface AdminAiSettingsView {
   elevenLabsSource: KeyConfigSource;
   elevenLabsVoiceId: string;
   voiceIdSource: KeyConfigSource;
-  jarvisVoiceId?: string;
-  jarvisVoiceIdSource?: KeyConfigSource | 'inherited';
   voiceDiagnostic?: VoiceDiagnosticView;
   savedVoiceIds?: SavedVoiceIdEntry[];
   presetVoices?: PresetVoiceOption[];

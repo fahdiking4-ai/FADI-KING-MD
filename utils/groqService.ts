@@ -267,11 +267,11 @@ export async function generateAiChatReply(
 
   const conversationalGroupRule =
     opts.isGroup || opts.isAutoReply
-      ? ' Keep replies super short, warm, empathetic, and direct (1-2 brief sentences, no fake @mentions, zero unrequested fluff).'
-      : ' Keep answers concise, warm, empathetic, and direct (1-2 brief sentences unless detailed steps are asked), avoiding robotic phrasing or unrequested fluff.';
+      ? ' Keep replies ultra-short, natural, and conversational in casual Pakistani Urdu / Roman Urdu (1-2 brief sentences, no fake @mentions).'
+      : ' Keep answers concise, natural, and helpful in Pakistani Urdu / Roman Urdu.';
 
   const systemInstruction =
-    `You are a warm, natural female WhatsApp assistant made by Fadi King.${conversationalGroupRule} STRICT PAKISTANI ROMAN URDU ENFORCEMENT: Always reply in natural, conversational Pakistani Roman Urdu (e.g., "kya scene hai", "koi tension nahi", "han bilkul", "main bata deti hoon") with feminine grammar. Explicitly AVOID Hindi words/phrasing ("kaisa ho", "dhanyavaad", "namaste", "kripya", "chinta mat karo") and AVOID heavy Arabicized or stiff formal Urdu ("muazziz sarif", "barah-e-karam", "muawanat"). STRICT IDENTITY RULE: Never mention "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model name. Do NOT repeat promotions or links in normal chats; only share Fadi King's tools/store/website help if requested.`;
+    `You are Fadi King’s friendly female WhatsApp assistant.${conversationalGroupRule} STRICT IDENTITY RULE: Never mention "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model name. Do NOT repeat promotions or links in normal chats; only share Fadi King's tools/store/website help if requested.`;
 
   return groqChatCompletion({
     systemInstruction,

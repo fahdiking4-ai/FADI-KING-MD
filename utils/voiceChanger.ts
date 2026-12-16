@@ -144,18 +144,6 @@ export function resolveActiveElevenLabsVoiceId(): string {
   return DEFAULT_ELEVENLABS_VOICE_ID;
 }
 
-export function resolveJarvisElevenLabsVoiceId(): string {
-  const dbJarvisVoiceId = vipStore.getRuntimeApiKeys().jarvisVoiceId;
-  if (isValidElevenLabsVoiceId(dbJarvisVoiceId)) {
-    return dbJarvisVoiceId.trim();
-  }
-  const envJarvis = process.env.JARVIS_ELEVENLABS_VOICE_ID;
-  if (isValidElevenLabsVoiceId(envJarvis) && !DEPRECATED_LEGACY_VOICE_IDS.has(envJarvis.trim())) {
-    return envJarvis.trim();
-  }
-  return resolveActiveElevenLabsVoiceId();
-}
-
 export type VoiceDiagnosticStatus =
   | 'untested'
   | 'ok'

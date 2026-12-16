@@ -1385,9 +1385,8 @@ export const ownerCommands: BotCommand[] = [
               `• \`${p.id}\` — *${p.characterName}*${p.isVideoStyle ? ' [Video Style]' : ''} (\`${p.elevenLabsId}\`)`
           );
           const msg = [
-            `🎙️ *JARVIS Auto-Reply Voice IDs & Characters (Live Switcher)*`,
-            `• JARVIS Auto-Reply Voice: \`${summaryNow.jarvisVoiceId}\` (${summaryNow.jarvisVoiceIdSource})`,
-            `• Command Mode (.voicechg/.tts) Voice: \`${summaryNow.voiceId}\` (${summaryNow.voiceIdSource})`,
+            `🎙️ *ElevenLabs Voice IDs & Characters (Live Switcher)*`,
+            `• Active Live Voice ID: \`${summaryNow.voiceId}\` (${summaryNow.voiceIdSource})`,
             '',
             `*Saved Voice IDs / Characters:*`,
             ...savedLines,
@@ -1406,9 +1405,9 @@ export const ownerCommands: BotCommand[] = [
         }
 
         if (lowerTarget === 'clear' || lowerTarget === 'reset') {
-          await vipStore.setRuntimeApiKeysAndPersist({ jarvisVoiceId: null });
+          await vipStore.setRuntimeApiKeysAndPersist({ elevenLabsVoiceId: null });
           const summaryNow = getJarvisStatusSummary();
-          const msg = `🎙️ Cleared dedicated JARVIS Auto-Reply Voice override.\n• Active JARVIS Voice ID: \`${summaryNow.jarvisVoiceId}\` (${summaryNow.jarvisVoiceIdSource})`;
+          const msg = `🎙️ Reset ElevenLabs Voice ID to default/env.\n• Active Live Voice ID: \`${summaryNow.voiceId}\` (${summaryNow.voiceIdSource})`;
           await ctx.reply(msg);
           return msg;
         }
@@ -1498,7 +1497,6 @@ export const ownerCommands: BotCommand[] = [
           addVoiceId: resolvedVoiceId,
           ...(resolvedLabel ? { addVoiceLabel: resolvedLabel } : {}),
           activateAddedVoice: true,
-          voiceMode: 'jarvis',
         });
         const diagnostic = await verifyElevenLabsVoiceId(resolvedVoiceId).catch(() => null);
         const persistLabel = savedRes.persistence.persistedToMongo
@@ -1514,9 +1512,8 @@ export const ownerCommands: BotCommand[] = [
           : '';
 
         const msg = [
-          `🎙️ *JARVIS Auto-Reply Voice Updated Live!*`,
-          `• JARVIS Voice ID: \`${resolvedVoiceId}\``,
-          `• Command Mode (.voicechg) Voice: \`${savedRes.keys.elevenLabsVoiceId || getJarvisStatusSummary().voiceId}\``,
+          `🎙️ *ElevenLabs Voice ID Switched Live!*`,
+          `• Active Voice ID: \`${resolvedVoiceId}\``,
           ...(resolvedLabel ? [`• Label: *${resolvedLabel}*`] : []),
           `• Saved To: *${persistLabel}* (No restart needed)`,
           ...(diagLine ? [diagLine] : []),
@@ -1546,7 +1543,6 @@ export const ownerCommands: BotCommand[] = [
           editVoiceNewId: newTarget,
           ...(newLabel ? { editVoiceLabel: newLabel } : {}),
           activateEditedVoice: true,
-          voiceMode: 'jarvis',
         });
         const diagnostic = await verifyElevenLabsVoiceId(newTarget).catch(() => null);
         const persistLabel = savedRes.persistence.persistedToMongo
@@ -1685,8 +1681,7 @@ export const ownerCommands: BotCommand[] = [
         `• Scope Control: Replies ONLY in activated IB or specifically activated groups`,
         `• Groq Key: ${summary.groqReady ? `✅ Configured (\`${summary.groqPreview}\`)` : '❌ Not Set'}`,
         `• ElevenLabs Key: ${summary.elevenLabsReady ? `✅ Configured (\`${summary.elevenLabsPreview}\`)` : '❌ Not Set'}`,
-        `• Command Mode (.voicechg) Voice: \`${summary.voiceId}\``,
-        `• JARVIS Auto-Reply Voice: \`${summary.jarvisVoiceId}\` (${savedVoices.length} saved)`,
+        `• Active Voice ID: \`${summary.voiceId}\` (${savedVoices.length} saved)`,
         ...(summary.voiceDiagnostic.status !== 'untested'
           ? [
               `• Voice Status: ${

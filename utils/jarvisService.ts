@@ -25,7 +25,6 @@ import {
   recordVoiceDiagnostic,
   resolveActiveElevenLabsVoiceId,
   resolveElevenLabsApiKey,
-  resolveJarvisElevenLabsVoiceId,
   VIDEO_STYLE_VOICE_IDS,
   type VoiceDiagnosticState,
 } from './voiceChanger.ts';
@@ -102,7 +101,7 @@ export function buildVoiceSpeechWithPromo(rawText: string, includePromo = false)
 }
 
 export function resolveJarvisVoiceId(): string {
-  return resolveJarvisElevenLabsVoiceId();
+  return resolveActiveElevenLabsVoiceId();
 }
 
 export function getJarvisStatusSummary(): {
@@ -112,8 +111,6 @@ export function getJarvisStatusSummary(): {
   elevenLabsReady: boolean;
   voiceId: string;
   voiceIdSource: 'database' | 'env' | 'default';
-  jarvisVoiceId: string;
-  jarvisVoiceIdSource: 'database' | 'env' | 'inherited' | 'default';
   elevenLabsPreview: string;
   elevenLabsSource: 'database' | 'env' | 'none';
   voiceDiagnostic: VoiceDiagnosticState;
@@ -140,36 +137,18 @@ export function getJarvisStatusSummary(): {
       !DEPRECATED_LEGACY_VOICE_IDS.has(String(initialEnv.elevenLabsVoiceId).trim())) ||
     (isValidElevenLabsVoiceId(initialEnv.elevenLabsFemaleVoiceId) &&
       !DEPRECATED_LEGACY_VOICE_IDS.has(String(initialEnv.elevenLabsFemaleVoiceId).trim()));
-  const hasEnvJarvisVoice =
-    isValidElevenLabsVoiceId(initialEnv.jarvisElevenLabsVoiceId) &&
-    !DEPRECATED_LEGACY_VOICE_IDS.has(String(initialEnv.jarvisElevenLabsVoiceId).trim());
-
-  const commandVoiceSource: 'database' | 'env' | 'default' = isValidElevenLabsVoiceId(
-    dbKeys.elevenLabsVoiceId
-  )
-    ? 'database'
-    : hasEnvVoice
-      ? 'env'
-      : 'default';
-
-  const jarvisVoiceSource: 'database' | 'env' | 'inherited' | 'default' =
-    isValidElevenLabsVoiceId(dbKeys.jarvisVoiceId)
-      ? 'database'
-      : hasEnvJarvisVoice
-        ? 'env'
-        : commandVoiceSource === 'default'
-          ? 'default'
-          : 'inherited';
 
   return {
     groqReady: Boolean(groqKey),
     groqPreview: groqKey ? maskApiKeyPreview(groqKey) : 'Not Set',
     groqSource: dbKeys.groqApiKey ? 'database' : hasEnvGroq ? 'env' : 'none',
     elevenLabsReady: Boolean(elKey),
-    voiceId: resolveActiveElevenLabsVoiceId(),
-    voiceIdSource: commandVoiceSource,
-    jarvisVoiceId: resolveJarvisVoiceId(),
-    jarvisVoiceIdSource: jarvisVoiceSource,
+    voiceId: resolveJarvisVoiceId(),
+    voiceIdSource: isValidElevenLabsVoiceId(dbKeys.elevenLabsVoiceId)
+      ? 'database'
+      : hasEnvVoice
+        ? 'env'
+        : 'default',
     elevenLabsPreview: elKey ? maskApiKeyPreview(elKey) : 'Not Set',
     elevenLabsSource: dbKeys.elevenLabsApiKey ? 'database' : hasEnvEl ? 'env' : 'none',
     voiceDiagnostic: getLastVoiceDiagnostic(),
@@ -275,7 +254,7 @@ export async function generateJarvisReply(
       .trim()
       .slice(0, 2200);
     if (!spokenTranscript && !prompt) {
-      return 'Sorry, aap ki voice note saaf samajh nahi aayi. Dobara clear awaz mein bhej dein.';
+      return 'معذرت، آپ کی وائس نوٹ صاف سمجھ نہیں آئی۔ براہِ کرم دوبارہ واضح آواز میں بھیج دیں۔';
     }
   }
 
@@ -290,11 +269,11 @@ export async function generateJarvisReply(
   if (hasAudio) {
     if (spokenTranscript && prompt) {
       contextSections.push(
-        `${senderName} sent a voice note with caption "${prompt}". Transcribed voice note: "${spokenTranscript}". Reply naturally in Pakistani Roman Urdu (or match English only if they spoke purely in English).`
+        `${senderName} sent a voice note with caption "${prompt}". Transcribed voice note: "${spokenTranscript}". Respond naturally in the same language (Pakistani Urdu/Roman Urdu or English) matching their conversational tone.`
       );
     } else if (spokenTranscript) {
       contextSections.push(
-        `${senderName} sent a voice note saying: "${spokenTranscript}". Reply warmly and briefly in natural Pakistani Roman Urdu (or English only if they spoke purely in English).`
+        `${senderName} sent a voice note saying: "${spokenTranscript}". Understand what they asked and reply naturally and briefly in the same language.`
       );
     } else {
       contextSections.push(`${senderName} said: ${prompt}`);
@@ -304,14 +283,14 @@ export async function generateJarvisReply(
       prompt
         ? `${senderName} said: ${prompt}`
         : hasImage
-          ? `${senderName} shared an image without text. Politely ask in natural Pakistani Roman Urdu what they want help with regarding this image.`
-          : `${senderName} sent a message. Greet them warmly in natural Pakistani Roman Urdu and ask how you can help.`
+          ? `${senderName} shared an image without text. Politely ask in natural Pakistani Urdu what they want help with regarding this image.`
+          : `${senderName} sent a message. Greet them warmly in natural Pakistani Urdu and ask how you can help.`
     );
   }
 
   const languageRule = hasAudio
-    ? 'STRICT PAKISTANI ROMAN URDU VOICE RULE: Understand the spoken voice note transcript. Reply in natural, everyday conversational Pakistani Roman Urdu (using phrases like "han bilkul", "koi tension nahi", "kya scene hai", "acha theek hai") — unless the user spoke strictly in pure English, in which case reply briefly in natural English.'
-    : 'STRICT PAKISTANI ROMAN URDU ENFORCEMENT: Always reply in natural, fluent, everyday conversational Pakistani Roman Urdu (examples: "kya scene hai", "koi tension nahi", "han bilkul", "main dekh leti hoon", "acha ji"). Do NOT reply in Arabic script or Devanagari unless the user specifically demands it.';
+    ? 'AUDIO-TO-AUDIO LANGUAGE RULE: Understand the incoming WhatsApp voice note transcript. Reply in the EXACT SAME language they spoke (natural Pakistani Urdu / Roman Urdu or English).'
+    : 'LANGUAGE RULE: Always reply naturally in clear, casual Pakistani Urdu or Roman Urdu (matching the user’s style). Keep it short, friendly, and natural.';
 
   const activeVoiceId = resolveJarvisVoiceId();
   const activeVoiceEntry = vipStore.listSavedVoiceIds().find((v) => v.id === activeVoiceId);
@@ -320,17 +299,16 @@ export async function generateJarvisReply(
     /\b(zoya|gigi|mimi|cute|playful|video\s*style)\b/i.test(activeVoiceEntry?.label || '');
 
   const systemInstruction = [
-    'You are a warm, smart, natural female WhatsApp assistant created by Fadi King.',
-    'STRICT IDENTITY RULE: Never mention or use the name "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model/persona name. If asked who made you, casually say Fadi King ne banaya hai.',
-    'BANNED HINDI & HEAVY ARABICIZED WORDS: Strictly AVOID Hindi vocabulary and phrasing (never say "kaisa ho", "dhanyavaad", "namaste", "kripya", "swagat", "chinta mat karo", "pranam", "mitr") and AVOID heavy Arabicized or stiff bookish Urdu (never say "muazziz sarif", "aap ki khidmat mein hazir", "barah-e-karam", "yaqeenan main aap ki muawanat kar sakti hoon"). Talk naturally like a real Pakistani girl texting or sending a voice note on WhatsApp.',
-    'NATURAL FEMALE PERSONA: Use natural, warm, empathetic feminine Pakistani Roman Urdu phrasing ("main kar deti hoon", "han bilkul, main bata deti hoon", "koi tension nahi").',
+    'You are Fadi King’s friendly female WhatsApp assistant.',
+    'STRICT IDENTITY RULE: Never mention or use the name "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model/persona name. If asked who you are or who made you, say you are Fadi King’s Digital Assistant.',
+    'NATURAL FEMALE PERSONA: Speak politely and warmly like a natural Pakistani female assistant ("جی بالکل، میں بتا دیتی ہوں" / "جی میں کر دیتی ہوں").',
     languageRule,
     ...(isPlayfulCharacterActive
       ? [
-          'CHARACTER TONE: Speak with a cute, bubbly, expressive young Pakistani girl conversational vibe ("acha acha... ab samajh aayi!") while staying short and natural.',
+          'CHARACTER TONE: Speak with a cute, playful, bubbly, expressive young Pakistani girl conversational vibe (like "اچھا اچھا... اب سمجھ آ گئی!") while keeping replies short and sweet.',
         ]
       : []),
-    'CONCISE & EMPATHETIC: Keep every reply short, warm, empathetic, and directly to the point (1-2 brief sentences, under 25 words for everyday chat). Answer only what is asked—zero robotic phrasing and zero unrequested fluff.',
+    'ULTRA-SHORT & DIRECT: Keep every reply ultra-short, natural, and direct (1–2 brief sentences, under 30 words for casual questions). Zero fluff or robotic filler.',
     'NO REPETITIVE PROMO: Do NOT attach ads, store links, bot links, or developer phone numbers to normal everyday replies. Only share Fadi King’s store (https://fadi-king-store11.vercel.app/), bot (https://fadi-king-md-production.up.railway.app), or WhatsApp (+92 306 5001442) if the user specifically asks for tools, apps, a bot, website help, or Fadi King’s contact.',
     'VOICE-FRIENDLY STYLE: Avoid markdown (*, _, `), bullet lists, and heavy emojis so your text sounds smooth and natural when spoken aloud by ElevenLabs.',
   ].join(' ');
@@ -390,83 +368,9 @@ async function callElevenLabsTtsApi(
   });
 }
 
-export async function synthesizeElevenLabsPreviewAudio(params: {
-  voiceId: string;
-  text?: string;
-}): Promise<{
-  ok: boolean;
-  audioBase64?: string;
-  mimeType?: string;
-  voiceId: string;
-  previewText: string;
-  error?: string;
-}> {
-  await vipStore.refreshRuntimeApiKeysLive();
-  const elevenKey = resolveElevenLabsApiKey();
-  const targetVoiceId = String(params.voiceId || '').trim();
-  const previewText = (
-    params.text?.trim() ||
-    'Assalam o alaikum! Kya scene hai? Koi tension nahi, han bilkul main aap ki madad kar deti hoon.'
-  ).slice(0, 300);
-
-  if (!isValidElevenLabsVoiceId(targetVoiceId)) {
-    return {
-      ok: false,
-      voiceId: targetVoiceId,
-      previewText,
-      error: 'Valid ElevenLabs Voice ID (10–60 characters) required for preview.',
-    };
-  }
-  if (!elevenKey) {
-    return {
-      ok: false,
-      voiceId: targetVoiceId,
-      previewText,
-      error: 'ELEVENLABS_API_KEY is missing. Save your ElevenLabs API key first.',
-    };
-  }
-
-  try {
-    const res = await callElevenLabsTtsApi(previewText, targetVoiceId, elevenKey);
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      const classified = classifyElevenLabsHttpError(res.status, errBody, targetVoiceId);
-      return {
-        ok: false,
-        voiceId: targetVoiceId,
-        previewText,
-        error: classified.message,
-      };
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length === 0) {
-      return {
-        ok: false,
-        voiceId: targetVoiceId,
-        previewText,
-        error: 'ElevenLabs returned an empty audio stream.',
-      };
-    }
-    return {
-      ok: true,
-      audioBase64: buf.toString('base64'),
-      mimeType: 'audio/mpeg',
-      voiceId: targetVoiceId,
-      previewText,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      voiceId: targetVoiceId,
-      previewText,
-      error: `ElevenLabs preview request failed: ${(err as Error).message}`,
-    };
-  }
-}
-
 export async function synthesizeJarvisFemaleVoice(
   replyText: string,
-  opts: { includePromo?: boolean; voiceIdOverride?: string } = {}
+  opts: { includePromo?: boolean } = {}
 ): Promise<JarvisVoiceResult | null> {
   const speechText = cleanTextForFemaleSpeech(replyText, Boolean(opts.includePromo));
   if (!speechText) return null;
@@ -474,10 +378,7 @@ export async function synthesizeJarvisFemaleVoice(
   await vipStore.refreshRuntimeApiKeysLive();
 
   const elevenKey = resolveElevenLabsApiKey();
-  const preferredVoiceId =
-    opts.voiceIdOverride && isValidElevenLabsVoiceId(opts.voiceIdOverride)
-      ? opts.voiceIdOverride.trim()
-      : resolveJarvisVoiceId();
+  const preferredVoiceId = resolveJarvisVoiceId();
 
   let rawAudioBuffer: Buffer | null = null;
   let audioExt: 'mp3' | 'wav' = 'mp3';
