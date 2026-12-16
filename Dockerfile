@@ -22,7 +22,7 @@ RUN apt-get update -qq && \
 
 # Install node modules
 COPY bun.lock package.json ./
-RUN bun install
+RUN NODE_ENV=development bun install
 
 # Copy application code
 COPY . .
