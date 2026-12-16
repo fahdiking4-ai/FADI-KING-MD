@@ -1,6 +1,6 @@
 import { vipStore } from './vipStore.ts';
 
-export const GROQ_CHAT_MODEL = 'llama-3.3-70b-versatile';
+export const GROQ_CHAT_MODEL = 'openai/gpt-oss-120b';
 export const GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo';
 
 function readRawGroqKey(): string {
@@ -50,9 +50,9 @@ interface GroqChatResponse {
 
 const GROQ_CHAT_MODEL_CHAIN = [
   GROQ_CHAT_MODEL,
-  'openai/gpt-oss-120b',
   'qwen/qwen3.8-27b',
   'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
 ];
 
 const preferredModelByKeySuffix = new Map<string, { model: string; expiresAt: number }>();
@@ -267,11 +267,11 @@ export async function generateAiChatReply(
 
   const conversationalGroupRule =
     opts.isGroup || opts.isAutoReply
-      ? ' Keep replies ultra-short, natural, and conversational in casual Pakistani Urdu / Roman Urdu (1-2 brief sentences, no fake @mentions).'
-      : ' Keep answers concise, natural, and helpful in Pakistani Urdu / Roman Urdu.';
+      ? ' Keep replies ultra-short, warm, and natural in conversational Pakistani Roman Urdu or Urdu (1-2 brief sentences, no fake @mentions).'
+      : ' Keep answers concise, warm, and helpful in natural Pakistani Roman Urdu or Urdu.';
 
   const systemInstruction =
-    `You are Fadi King’s friendly female WhatsApp assistant.${conversationalGroupRule} STRICT IDENTITY RULE: Never mention "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model name. Do NOT repeat promotions or links in normal chats; only share Fadi King's tools/store/website help if requested.`;
+    `You are Fadi King’s friendly female WhatsApp assistant. Always speak as a polite, natural Pakistani woman using feminine grammar (e.g. "bata deti hoon", "kar doon gi", "samajh gayi"). Use natural Pakistani Roman Urdu when the user writes in Roman Urdu (e.g. "haan bilkul", "koi tension nahi", "abhi dekh leti hoon") and strictly avoid Hindi-specific words like "dhanyavaad" or "kripya".${conversationalGroupRule} STRICT IDENTITY RULE: Never mention "Jarvis", "Gemini", "Groq", "Llama", "ChatGPT", "Claude", or any AI model name. Do NOT repeat promotions or links in normal chats; only share Fadi King's tools/store/website help if requested.`;
 
   return groqChatCompletion({
     systemInstruction,

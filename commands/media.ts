@@ -2508,11 +2508,14 @@ export const mediaCommands: BotCommand[] = [
 
       const buildStatusMessage = (): string => {
         const activeVoiceId = resolveActiveElevenLabsVoiceId();
+        const savedVoiceMatch = vipStore.listSavedVoiceIds().find((v) => v.id === activeVoiceId);
+        const presetMatch = FEMALE_VOICE_PRESETS.find((p) => p.elevenLabsId === activeVoiceId);
+        const activeLabel = savedVoiceMatch?.label || presetMatch?.characterName;
         const isDefaultVoice =
           !chatStatus.effectivePreset || chatStatus.effectivePreset.toLowerCase() === 'default';
         const resolved = resolveFemalePreset(chatStatus.effectivePreset);
         const activeModelLabel = isDefaultVoice
-          ? `Configured Voice ID (\`${activeVoiceId}\`)`
+          ? `${activeLabel ? `*${activeLabel}* ` : ''}(\`${activeVoiceId}\`)`
           : resolved.customElevenLabsId
             ? `Custom Voice ID (\`${resolved.customElevenLabsId}\`)`
             : `${resolved.preset.label} (\`${resolved.preset.id}\`)`;
@@ -2650,6 +2653,13 @@ export const mediaCommands: BotCommand[] = [
           await ctx.reply(msg);
           return msg;
         }
+        if (second.toLowerCase() === 'default') {
+          vipStore.clearVoiceChangerPresetOverrides();
+          const activeVoiceId = resolveActiveElevenLabsVoiceId();
+          const msg = `🎙️ Female Voice Preset synced back to active Voice ID (\`${activeVoiceId}\`).`;
+          await ctx.reply(msg);
+          return msg;
+        }
         const resolved = resolveFemalePreset(second);
         const savedId = resolved.customElevenLabsId || resolved.preset.id;
         vipStore.updateVoiceChangerConfig({ defaultPreset: savedId });
@@ -2729,6 +2739,11 @@ export const mediaCommands: BotCommand[] = [
 
       const explicitPresetArg = ctx.args[0]?.trim();
       const presetToUse = explicitPresetArg || chatStatus.effectivePreset;
+      const hasExplicitPreset = Boolean(
+        explicitPresetArg ||
+          (chatStatus.effectivePreset &&
+            chatStatus.effectivePreset.toLowerCase() !== 'default')
+      );
 
       try {
         if (ctx.msg.key) {
@@ -2743,7 +2758,7 @@ export const mediaCommands: BotCommand[] = [
           audioBuffer: rawAudio,
           inputMimeType: targetContent.audioMessage?.mimetype || 'audio/ogg; codecs=opus',
           presetName: presetToUse,
-          explicitPresetRequested: Boolean(explicitPresetArg),
+          explicitPresetRequested: hasExplicitPreset,
         });
 
         markVoiceChgSourceReplyHandled(ctx.msg.key?.id);

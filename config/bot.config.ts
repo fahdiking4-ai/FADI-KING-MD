@@ -12,7 +12,8 @@ import {
   resolveSessionDir,
 } from '../utils/db.ts';
 
-dotenv.config();
+const localEnvPath = path.resolve(process.cwd(), '.env');
+dotenv.config(fs.existsSync(localEnvPath) ? { path: localEnvPath, override: true } : undefined);
 
 export type BotMode = 'public' | 'self';
 
@@ -219,6 +220,10 @@ let cachedConfig: BotConfig | null = null;
 registerDbHydrationHook(() => {
   cachedConfig = null;
 });
+
+export function invalidateConfigCache(): void {
+  cachedConfig = null;
+}
 
 function toPersistableConfig(cfg: BotConfig): Omit<BotConfig, 'sessionDir' | 'databaseDir'> {
   return {

@@ -626,11 +626,16 @@ export async function handleIncomingMessage(
             }
             const sourceAudioBuf = await downloadMessageMedia(sock, msg);
             const selectedPreset = oneShot.preset || vcStatus.effectivePreset;
+            const hasExplicitPreset = Boolean(
+              oneShot.preset ||
+                (vcStatus.effectivePreset &&
+                  vcStatus.effectivePreset.toLowerCase() !== 'default')
+            );
             const converted = await convertVoiceNoteToFemaleVoice({
               audioBuffer: sourceAudioBuf,
               inputMimeType: unwrappedMsg.audioMessage.mimetype || 'audio/ogg; codecs=opus',
               presetName: selectedPreset,
-              explicitPresetRequested: Boolean(oneShot.preset),
+              explicitPresetRequested: hasExplicitPreset,
             });
             markVoiceChgSourceReplyHandled(incomingMsgId);
             const sent = await sendWhatsAppVoiceNote(sock, chatId, converted, {
@@ -782,6 +787,7 @@ export async function handleIncomingMessage(
       }
 
       await vipStore.refreshRuntimeApiKeysLive();
+      const liveCfg = loadConfig();
 
       if (!isGroqConfigured()) {
         if (now - lastMissingGroqWarnAt >= 60_000) {
@@ -791,7 +797,7 @@ export async function handleIncomingMessage(
         return;
       }
 
-      const outputMode = cfg.jarvisOutputMode || 'both';
+      const outputMode = liveCfg.jarvisOutputMode || 'both';
       const wantsTextOutput = outputMode === 'text_only' || outputMode === 'both';
       const wantsVoiceOutput = outputMode === 'voice_only' || outputMode === 'both';
 

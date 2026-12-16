@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './utils/loadEnv.ts';
 import fs from 'fs';
 import path from 'path';
 import express from 'express';
@@ -69,11 +69,17 @@ import {
   type ReportActionType,
 } from './utils/reportStore.ts';
 import { vipStore, type VipTier } from './utils/vipStore.ts';
+import { isGroqConfigured, resolveGroqApiKey } from './utils/groqService.ts';
 import {
   DEFAULT_JARVIS_FEMALE_VOICE_ID,
   getJarvisStatusSummary,
 } from './utils/jarvisService.ts';
-import { FEMALE_VOICE_PRESETS, verifyElevenLabsVoiceId } from './utils/voiceChanger.ts';
+import {
+  clearVoiceProfileCache,
+  FEMALE_VOICE_PRESETS,
+  resolveElevenLabsApiKey,
+  verifyElevenLabsVoiceId,
+} from './utils/voiceChanger.ts';
 
 // Global process crash protection so a single async error never kills the bot
 process.on('uncaughtException', (err) => {
@@ -969,7 +975,9 @@ async function startServer(): Promise<void> {
       keyPatch.removeVoiceId !== undefined ||
       keyPatch.elevenLabsApiKey !== undefined
     ) {
-      await verifyElevenLabsVoiceId().catch(() => undefined);
+      clearVoiceProfileCache();
+      // Run verification in background so character/mode switching responds immediately without waiting up to 15s
+      void verifyElevenLabsVoiceId().catch(() => undefined);
     }
 
     const aiSettings = buildAdminAiSettingsPayload();
@@ -991,6 +999,26 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.post('/api/admin/ai-settings/copy-key', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const keyType = String(req.body?.keyType || '').trim();
+    if (keyType !== 'groq' && keyType !== 'elevenlabs') {
+      return res.status(400).json({ ok: false, error: 'Invalid keyType.' });
+    }
+    await vipStore.refreshRuntimeApiKeysLive();
+    if (keyType === 'groq') {
+      if (!isGroqConfigured()) {
+        return res.status(404).json({ ok: false, error: 'GROQ_API_KEY is not configured yet.' });
+      }
+      return res.json({ ok: true, value: resolveGroqApiKey() });
+    }
+    const elKey = resolveElevenLabsApiKey();
+    if (!elKey) {
+      return res.status(404).json({ ok: false, error: 'ELEVENLABS_API_KEY is not configured yet.' });
+    }
+    return res.json({ ok: true, value: elKey });
+  });
+
   app.post('/api/admin/ai-settings/test-voice', requireAdmin, async (req, res) => {
     const requestedVoiceId =
       typeof req.body?.elevenLabsVoiceId === 'string'
@@ -1003,6 +1031,7 @@ async function startServer(): Promise<void> {
       });
     }
     await vipStore.refreshRuntimeApiKeysLive();
+    clearVoiceProfileCache();
     const diagnostic = await verifyElevenLabsVoiceId(requestedVoiceId || undefined);
     const aiSettings = buildAdminAiSettingsPayload();
     return res.json({

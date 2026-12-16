@@ -4,6 +4,8 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ClipboardPaste,
+  Copy,
   Database,
   Eye,
   EyeOff,
@@ -114,17 +116,131 @@ export function BotAiSettingsSection({
   const [showGroq, setShowGroq] = useState(false);
   const [showElevenLabs, setShowElevenLabs] = useState(false);
   const voiceInputDirtyRef = useRef(false);
+  const isMutatingRef = useRef(false);
+  const copiedBufferRef = useRef<string>(
+    typeof window !== 'undefined' ? sessionStorage.getItem('fkmd_admin_clipboard') || '' : ''
+  );
+  const [clipboardBadge, setClipboardBadge] = useState<{
+    field: string;
+    label: 'Copied!' | 'Pasted!';
+  } | null>(null);
+  const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  function showClipboardBadge(field: string, label: 'Copied!' | 'Pasted!') {
+    if (clipboardTimerRef.current) {
+      clearTimeout(clipboardTimerRef.current);
+    }
+    setClipboardBadge({ field, label });
+    clipboardTimerRef.current = setTimeout(() => {
+      setClipboardBadge(null);
+    }, 1800);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (clipboardTimerRef.current) {
+        clearTimeout(clipboardTimerRef.current);
+      }
+    };
+  }, []);
+
+  async function writeTextToClipboard(field: string, rawValue: string) {
+    const clean = rawValue.trim();
+    if (!clean) {
+      setFeedback({ type: 'err', text: 'Nothing to copy — field is currently empty.' });
+      return;
+    }
+    copiedBufferRef.current = clean;
+    try {
+      sessionStorage.setItem('fkmd_admin_clipboard', clean);
+    } catch {
+      // Ignore storage access restriction
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(clean);
+      }
+    } catch {
+      // Fallback internal buffer already populated for iframe environments
+    }
+    showClipboardBadge(field, 'Copied!');
+  }
+
+  async function handleCopyConfiguredKey(
+    field: string,
+    keyType: 'groq' | 'elevenlabs',
+    currentInputValue: string
+  ) {
+    if (currentInputValue.trim()) {
+      await writeTextToClipboard(field, currentInputValue);
+      return;
+    }
+    try {
+      const res = await fetch('/api/admin/ai-settings/copy-key', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ keyType }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.value) {
+        setFeedback({
+          type: 'err',
+          text: data.error || `No active ${keyType.toUpperCase()} key stored yet.`,
+        });
+        return;
+      }
+      await writeTextToClipboard(field, String(data.value));
+    } catch {
+      setFeedback({ type: 'err', text: 'Could not retrieve active key for copying.' });
+    }
+  }
+
+  async function handlePasteIntoField(field: string, applyValue: (value: string) => void) {
+    let text = '';
+    try {
+      if (navigator.clipboard?.readText) {
+        text = (await navigator.clipboard.readText()) || '';
+      }
+    } catch {
+      // Clipboard read can be blocked in embedded iframes; fall back to internal copied buffer
+    }
+    if (!text.trim()) {
+      text = copiedBufferRef.current;
+      if (!text) {
+        try {
+          text = sessionStorage.getItem('fkmd_admin_clipboard') || '';
+        } catch {
+          text = '';
+        }
+      }
+    }
+    const clean = text.trim();
+    if (!clean) {
+      setFeedback({
+        type: 'err',
+        text: 'Clipboard is empty — click Copy on a key or Voice ID first.',
+      });
+      return;
+    }
+    copiedBufferRef.current = clean;
+    applyValue(clean);
+    showClipboardBadge(field, 'Pasted!');
+  }
 
   const loadSettings = useCallback(async () => {
     try {
       const res = await fetch('/api/admin/ai-settings', {
         headers: { Authorization: `Bearer ${adminToken}` },
+        cache: 'no-store',
       });
       if (!res.ok) return;
       const data = await res.json();
-      if (data.ok && data.aiSettings) {
+      if (data.ok && data.aiSettings && !isMutatingRef.current) {
         const next: AdminAiSettingsView = data.aiSettings;
         setSettings(next);
         if (!voiceInputDirtyRef.current) {
@@ -142,9 +258,9 @@ export function BotAiSettingsSection({
     void loadSettings();
   }, [loadSettings]);
 
-  // Real-time sync when status polls update (including changes made via WhatsApp .jarvis command)
+  // Real-time sync when status polls update (ignore stale polls while a switch/save is in flight)
   useEffect(() => {
-    if (!liveAiSettings) return;
+    if (!liveAiSettings || isMutatingRef.current) return;
     setSettings(liveAiSettings);
     if (!voiceInputDirtyRef.current) {
       setElevenLabsVoiceId(liveAiSettings.elevenLabsVoiceId || '');
@@ -154,7 +270,7 @@ export function BotAiSettingsSection({
 
   // Keep enabled flags aligned if updated via WhatsApp commands (.ai on/off)
   useEffect(() => {
-    if (!config) return;
+    if (!config || isMutatingRef.current) return;
     setSettings((prev) => {
       if (!prev) return prev;
       const nextMode = config.jarvisOutputMode ?? prev.jarvisOutputMode;
@@ -181,6 +297,7 @@ export function BotAiSettingsSection({
     successMessage: string
   ): Promise<boolean> {
     setFeedback(null);
+    isMutatingRef.current = true;
     try {
       const res = await fetch('/api/admin/ai-settings', {
         method: 'POST',
@@ -226,6 +343,8 @@ export function BotAiSettingsSection({
         text: 'Network error while saving assistant configuration.',
       });
       return false;
+    } finally {
+      isMutatingRef.current = false;
     }
   }
 
@@ -269,6 +388,8 @@ export function BotAiSettingsSection({
       setFeedback({ type: 'err', text: 'Enter a valid ElevenLabs Voice ID first.' });
       return;
     }
+    voiceInputDirtyRef.current = false;
+    setElevenLabsVoiceId(cleanId);
     setSwitchingVoiceId(cleanId);
     try {
       const ok = await applySettingsPayload(
@@ -276,7 +397,7 @@ export function BotAiSettingsSection({
           elevenLabsVoiceId: cleanId,
           ...(customLabel?.trim() ? { voiceLabel: customLabel.trim() } : {}),
         },
-        `ElevenLabs Voice ID switched live to ${cleanId}.`
+        `ElevenLabs Voice switched live to ${customLabel?.trim() ? `${customLabel.trim()} (${cleanId})` : cleanId}.`
       );
       if (ok) {
         voiceInputDirtyRef.current = false;
@@ -795,6 +916,43 @@ export function BotAiSettingsSection({
               </span>
             </div>
 
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyConfiguredKey('groq-key', 'groq', groqApiKey)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.1] text-[11px] font-medium text-[#DDD6FE] cursor-pointer transition-colors"
+              >
+                {clipboardBadge?.field === 'groq-key' && clipboardBadge.label === 'Copied!' ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-300" />
+                    <span className="text-emerald-300">Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handlePasteIntoField('groq-key', setGroqApiKey)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/35 border border-[#A78BFA]/35 text-[11px] font-medium text-[#EDE9FE] cursor-pointer transition-colors"
+              >
+                {clipboardBadge?.field === 'groq-key' && clipboardBadge.label === 'Pasted!' ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-300" />
+                    <span className="text-emerald-300">Pasted!</span>
+                  </>
+                ) : (
+                  <>
+                    <ClipboardPaste className="w-3 h-3" />
+                    <span>Paste</span>
+                  </>
+                )}
+              </button>
+            </div>
+
             <div className="relative">
               <input
                 id="admin-groq-api-key"
@@ -857,6 +1015,47 @@ export function BotAiSettingsSection({
               </span>
             </div>
 
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopyConfiguredKey('eleven-key', 'elevenlabs', elevenLabsApiKey)
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.1] text-[11px] font-medium text-[#DDD6FE] cursor-pointer transition-colors"
+              >
+                {clipboardBadge?.field === 'eleven-key' && clipboardBadge.label === 'Copied!' ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-300" />
+                    <span className="text-emerald-300">Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handlePasteIntoField('eleven-key', setElevenLabsApiKey)
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/35 border border-[#A78BFA]/35 text-[11px] font-medium text-[#EDE9FE] cursor-pointer transition-colors"
+              >
+                {clipboardBadge?.field === 'eleven-key' && clipboardBadge.label === 'Pasted!' ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-300" />
+                    <span className="text-emerald-300">Pasted!</span>
+                  </>
+                ) : (
+                  <>
+                    <ClipboardPaste className="w-3 h-3" />
+                    <span>Paste</span>
+                  </>
+                )}
+              </button>
+            </div>
+
             <div className="relative">
               <input
                 id="admin-elevenlabs-api-key"
@@ -912,7 +1111,10 @@ export function BotAiSettingsSection({
               </label>
               <span
                 className={`text-[10px] font-mono px-2 py-0.5 rounded-md ${
-                  settings?.voiceDiagnostic?.status === 'paid_plan_required'
+                  settings?.voiceDiagnostic?.status === 'paid_plan_required' ||
+                  settings?.voiceDiagnostic?.status === 'quota_or_rate_limit' ||
+                  settings?.voiceDiagnostic?.status === 'invalid_key' ||
+                  settings?.voiceDiagnostic?.status === 'voice_not_found'
                     ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                     : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                 }`}
@@ -921,8 +1123,57 @@ export function BotAiSettingsSection({
                   ? 'VERIFIED LIVE'
                   : settings?.voiceDiagnostic?.status === 'paid_plan_required'
                     ? 'PLAN BLOCKED (402)'
-                    : 'FEMALE VOICE'}
+                    : settings?.voiceDiagnostic?.status === 'quota_or_rate_limit'
+                      ? 'QUOTA EXCEEDED'
+                      : 'FEMALE VOICE'}
               </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  void writeTextToClipboard(
+                    'voice-id',
+                    elevenLabsVoiceId.trim() || settings?.elevenLabsVoiceId || ''
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.1] text-[11px] font-medium text-[#DDD6FE] cursor-pointer transition-colors"
+              >
+                {clipboardBadge?.field === 'voice-id' && clipboardBadge.label === 'Copied!' ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-300" />
+                    <span className="text-emerald-300">Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handlePasteIntoField('voice-id', (val) => {
+                    voiceInputDirtyRef.current = true;
+                    setElevenLabsVoiceId(val);
+                  })
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/35 border border-[#A78BFA]/35 text-[11px] font-medium text-[#EDE9FE] cursor-pointer transition-colors"
+              >
+                {clipboardBadge?.field === 'voice-id' && clipboardBadge.label === 'Pasted!' ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-300" />
+                    <span className="text-emerald-300">Pasted!</span>
+                  </>
+                ) : (
+                  <>
+                    <ClipboardPaste className="w-3 h-3" />
+                    <span>Paste</span>
+                  </>
+                )}
+              </button>
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -988,28 +1239,127 @@ export function BotAiSettingsSection({
               </p>
             </div>
             <span className="text-[10px] font-mono px-2.5 py-1 rounded-md bg-[#8B5CF6]/15 border border-[#8B5CF6]/35 text-[#DDD6FE]">
-              Active: {settings?.elevenLabsVoiceId || 'hO2yZ8lxM3axUxL8OeKX'}
+              Active:{' '}
+              {settings?.savedVoiceIds?.find((v) => v.id === settings.elevenLabsVoiceId)?.label ||
+                settings?.presetVoices?.find((p) => p.id === settings.elevenLabsVoiceId)
+                  ?.characterName ||
+                'Custom Voice'}{' '}
+              ({settings?.elevenLabsVoiceId || 'hO2yZ8lxM3axUxL8OeKX'})
             </span>
           </div>
 
-          {/* Add New Voice ID Controls */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-            <input
-              type="text"
-              value={newVoiceIdInput}
-              onChange={(e) => setNewVoiceIdInput(e.target.value)}
-              placeholder="Paste new ElevenLabs Voice ID (e.g. hO2yZ8lxM3axUxL8OeKX)"
-              aria-label="New ElevenLabs Voice ID"
-              className="md:col-span-5 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
-            />
-            <input
-              type="text"
-              value={newVoiceLabelInput}
-              onChange={(e) => setNewVoiceLabelInput(e.target.value)}
-              placeholder="Voice Character Name (e.g. Zoya / Cute Girl)"
-              aria-label="New Voice Label"
-              className="md:col-span-4 px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
-            />
+          {/* Add New Voice ID & Label Controls with Copy/Paste */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+            <div className="md:col-span-5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#B8B2D8]">
+                  New ElevenLabs Voice ID
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void writeTextToClipboard('new-voice-id', newVoiceIdInput)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.1] text-[10px] font-medium text-[#DDD6FE] cursor-pointer"
+                  >
+                    {clipboardBadge?.field === 'new-voice-id' &&
+                    clipboardBadge.label === 'Copied!' ? (
+                      <>
+                        <Check className="w-2.5 h-2.5 text-emerald-300" />
+                        <span className="text-emerald-300">Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-2.5 h-2.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handlePasteIntoField('new-voice-id', setNewVoiceIdInput)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/35 border border-[#A78BFA]/35 text-[10px] font-medium text-[#EDE9FE] cursor-pointer"
+                  >
+                    {clipboardBadge?.field === 'new-voice-id' &&
+                    clipboardBadge.label === 'Pasted!' ? (
+                      <>
+                        <Check className="w-2.5 h-2.5 text-emerald-300" />
+                        <span className="text-emerald-300">Pasted!</span>
+                      </>
+                    ) : (
+                      <>
+                        <ClipboardPaste className="w-2.5 h-2.5" />
+                        <span>Paste</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+              <input
+                type="text"
+                value={newVoiceIdInput}
+                onChange={(e) => setNewVoiceIdInput(e.target.value)}
+                placeholder="Paste new ElevenLabs Voice ID (e.g. hO2yZ8lxM3axUxL8OeKX)"
+                aria-label="New ElevenLabs Voice ID"
+                className="w-full px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs font-mono text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
+              />
+            </div>
+
+            <div className="md:col-span-4 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#B8B2D8]">
+                  Voice Character / Label Key
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void writeTextToClipboard('new-voice-label', newVoiceLabelInput)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.1] text-[10px] font-medium text-[#DDD6FE] cursor-pointer"
+                  >
+                    {clipboardBadge?.field === 'new-voice-label' &&
+                    clipboardBadge.label === 'Copied!' ? (
+                      <>
+                        <Check className="w-2.5 h-2.5 text-emerald-300" />
+                        <span className="text-emerald-300">Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-2.5 h-2.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handlePasteIntoField('new-voice-label', setNewVoiceLabelInput)
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#8B5CF6]/20 hover:bg-[#8B5CF6]/35 border border-[#A78BFA]/35 text-[10px] font-medium text-[#EDE9FE] cursor-pointer"
+                  >
+                    {clipboardBadge?.field === 'new-voice-label' &&
+                    clipboardBadge.label === 'Pasted!' ? (
+                      <>
+                        <Check className="w-2.5 h-2.5 text-emerald-300" />
+                        <span className="text-emerald-300">Pasted!</span>
+                      </>
+                    ) : (
+                      <>
+                        <ClipboardPaste className="w-2.5 h-2.5" />
+                        <span>Paste</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+              <input
+                type="text"
+                value={newVoiceLabelInput}
+                onChange={(e) => setNewVoiceLabelInput(e.target.value)}
+                placeholder="Voice Character Name (e.g. Zoya / Cute Girl)"
+                aria-label="New Voice Label"
+                className="w-full px-3 py-2 rounded-xl bg-[#06040E] border border-white/[0.1] text-xs text-white placeholder:text-[#5F5882] focus:outline-none focus:border-[#8B5CF6]"
+              />
+            </div>
+
             <div className="md:col-span-3 flex items-center gap-1.5">
               <button
                 type="button"
@@ -1031,10 +1381,10 @@ export function BotAiSettingsSection({
             </div>
           </div>
 
-          {/* Saved Voice IDs (Click to Switch Live, Edit, or Remove) */}
+          {/* Saved Voice IDs (Click to Switch Live, Copy, Edit, or Remove) */}
           <div className="space-y-2">
             <div className="text-[11px] font-medium text-[#B8B2D8]">
-              Saved Voice IDs (Click to Switch Live or Edit Character Name)
+              Saved Voice IDs (Click to Switch Live, Copy, or Edit Character Name)
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               {(settings?.savedVoiceIds || []).map((entry) => {
@@ -1126,6 +1476,25 @@ export function BotAiSettingsSection({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void writeTextToClipboard(`saved-${entry.id}`, entry.id)}
+                        aria-label={`Copy Voice ID ${entry.id}`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.08] text-[11px] font-medium text-[#DDD6FE] cursor-pointer"
+                      >
+                        {clipboardBadge?.field === `saved-${entry.id}` &&
+                        clipboardBadge.label === 'Copied!' ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-300" />
+                            <span className="text-emerald-300">Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
                       {!isLive && (
                         <button
                           type="button"
@@ -1184,35 +1553,64 @@ export function BotAiSettingsSection({
                       ? preset.label.slice(preset.label.indexOf('(') + 1, -1)
                       : preset.description;
                   return (
-                    <button
+                    <div
                       key={preset.presetKey}
-                      type="button"
-                      disabled={Boolean(switchingVoiceId) || saving}
-                      onClick={() => void handleApplyVoiceIdLive(preset.id, preset.label)}
-                      title={`${preset.description} (${preset.id})`}
-                      className={`text-left rounded-xl px-3 py-2 border transition-colors cursor-pointer disabled:opacity-50 ${
+                      className={`rounded-xl px-3 py-2 border transition-colors ${
                         isLive
                           ? 'bg-[#8B5CF6]/20 border-[#A78BFA]/70 text-white'
                           : 'bg-[#06040E]/90 border-white/[0.08] hover:border-[#8B5CF6]/45 text-[#D5D0ED]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-semibold truncate">{displayName}</span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {preset.isVideoStyle && (
-                            <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/35">
-                              Video Style
-                            </span>
-                          )}
-                          {isLive && (
-                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
-                              LIVE
-                            </span>
-                          )}
+                      <button
+                        type="button"
+                        disabled={Boolean(switchingVoiceId) || saving}
+                        onClick={() => void handleApplyVoiceIdLive(preset.id, preset.label)}
+                        title={`${preset.description} (${preset.id})`}
+                        className="w-full text-left cursor-pointer disabled:opacity-50"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-semibold truncate">{displayName}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {preset.isVideoStyle && (
+                              <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/35">
+                                Video Style
+                              </span>
+                            )}
+                            {isLive && (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                                LIVE
+                              </span>
+                            )}
+                          </div>
                         </div>
+                        <div className="text-[10px] text-[#9E97C2] truncate mt-0.5">{subtitle}</div>
+                      </button>
+                      <div className="mt-1.5 pt-1.5 border-t border-white/[0.06] flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono text-[#8D85B8] truncate">
+                          {preset.id}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void writeTextToClipboard(`preset-${preset.presetKey}`, preset.id)
+                          }
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-[10px] font-medium text-[#DDD6FE] shrink-0 cursor-pointer"
+                        >
+                          {clipboardBadge?.field === `preset-${preset.presetKey}` &&
+                          clipboardBadge.label === 'Copied!' ? (
+                            <>
+                              <Check className="w-2.5 h-2.5 text-emerald-300" />
+                              <span className="text-emerald-300">Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-2.5 h-2.5" />
+                              <span>Copy ID</span>
+                            </>
+                          )}
+                        </button>
                       </div>
-                      <div className="text-[10px] text-[#9E97C2] truncate mt-0.5">{subtitle}</div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

@@ -15,6 +15,7 @@ import { isGroqConfigured, transcribeAudioWithGroqWhisper } from './groqService.
 import {
   DEFAULT_SINGLE_ELEVENLABS_VOICE_ID,
   DEPRECATED_LEGACY_VOICE_IDS,
+  registerRuntimeVoiceChangeHook,
   vipStore,
 } from './vipStore.ts';
 import { logger } from './logger.ts';
@@ -40,36 +41,19 @@ export interface FemaleVoicePreset {
   isVideoStyle?: boolean;
 }
 
-export const DEFAULT_PREMADE_ELEVENLABS_VOICE_ID = 'EXAVITQu4vr4xnSDxMaL';
 export const DEFAULT_ELEVENLABS_VOICE_ID = DEFAULT_SINGLE_ELEVENLABS_VOICE_ID;
 
 export const VIDEO_STYLE_VOICE_IDS = new Set([
-  'cgSgspJ2msm6clMCkdW9', // Zoya / Jessica (bright cheerful young girl — allowed premade)
-  'FGY2WhTYpPnrIDTdsKH5', // Mimi / Laura (sweet expressive young female — allowed premade)
-  'jBpfuIE2acCO8z3wKNLl', // Legacy Gigi alias
-  'zrHiDhphv9ZnVXBqCLjz', // Legacy Mimi alias
+  'cgSgspJ2msm6clMCkdW9', // Zoya / Jessica (bright cheerful young girl)
+  'FGY2WhTYpPnrIDTdsKH5', // Mimi / Laura (sweet expressive young female)
 ]);
-
-const BLOCKED_LIBRARY_VOICE_FALLBACK_MAP: Record<string, string> = {
-  jBpfuIE2acCO8z3wKNLl: 'cgSgspJ2msm6clMCkdW9',
-  zrHiDhphv9ZnVXBqCLjz: 'FGY2WhTYpPnrIDTdsKH5',
-  hO2yZ8lxM3axUxL8OeKX: DEFAULT_PREMADE_ELEVENLABS_VOICE_ID,
-};
-
-export function resolvePremadeFallbackVoiceId(failedVoiceId?: string | null): string {
-  const clean = String(failedVoiceId || '').trim();
-  if (clean && BLOCKED_LIBRARY_VOICE_FALLBACK_MAP[clean]) {
-    return BLOCKED_LIBRARY_VOICE_FALLBACK_MAP[clean];
-  }
-  return DEFAULT_PREMADE_ELEVENLABS_VOICE_ID;
-}
 
 export const FEMALE_VOICE_PRESETS: FemaleVoicePreset[] = [
   {
     id: 'default_female',
     characterName: 'Urdu Female (Default)',
     label: 'Urdu Female (Clear Natural Professional Voice)',
-    description: 'Configured ElevenLabs Voice ID (auto-falls back to premade female on free plans)',
+    description: 'Configured default ElevenLabs Voice ID (uses exact assigned voice)',
     elevenLabsId: 'hO2yZ8lxM3axUxL8OeKX',
   },
   {
@@ -238,11 +222,21 @@ interface ElevenLabsVoiceProfileCacheEntry {
 
 const voiceProfileCache = new Map<string, ElevenLabsVoiceProfileCacheEntry>();
 
+export function clearVoiceProfileCache(): void {
+  voiceProfileCache.clear();
+}
+
+registerRuntimeVoiceChangeHook((nextVoiceId) => {
+  clearVoiceProfileCache();
+  resetVoiceDiagnosticState(nextVoiceId);
+});
+
 export async function fetchElevenLabsNativeVoiceSettings(
   voiceId: string,
   apiKey: string
 ): Promise<ElevenLabsVoiceProfileCacheEntry | null> {
-  const cached = voiceProfileCache.get(voiceId);
+  const cacheKey = `${voiceId}:${apiKey.slice(-6)}`;
+  const cached = voiceProfileCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) {
     return cached;
   }
@@ -252,8 +246,6 @@ export async function fetchElevenLabsNativeVoiceSettings(
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) {
-      const entry: ElevenLabsVoiceProfileCacheEntry = { fetchedAt: Date.now() };
-      voiceProfileCache.set(voiceId, entry);
       return null;
     }
     const data = (await res.json()) as {
@@ -277,7 +269,7 @@ export async function fetchElevenLabsNativeVoiceSettings(
           : undefined,
       fetchedAt: Date.now(),
     };
-    voiceProfileCache.set(voiceId, entry);
+    voiceProfileCache.set(cacheKey, entry);
     return entry;
   } catch {
     return null;
@@ -286,27 +278,35 @@ export async function fetchElevenLabsNativeVoiceSettings(
 
 export function buildSpeakerLockedVoiceSettings(
   native?: ElevenLabsVoiceProfileCacheEntry | null,
-  voiceId?: string
-) {
-  if (voiceId && VIDEO_STYLE_VOICE_IDS.has(voiceId)) {
-    return {
-      stability: 0.36,
-      similarity_boost: 0.88,
-      style: 0.42,
-      use_speaker_boost: native?.use_speaker_boost ?? true,
-    };
+  _voiceId?: string
+):
+  | {
+      stability?: number;
+      similarity_boost?: number;
+      style?: number;
+      use_speaker_boost?: boolean;
+    }
+  | undefined {
+  if (!native) {
+    return undefined;
+  }
+  const hasAny =
+    typeof native.stability === 'number' ||
+    typeof native.similarity_boost === 'number' ||
+    typeof native.style === 'number' ||
+    typeof native.use_speaker_boost === 'boolean';
+  if (!hasAny) {
+    return undefined;
   }
   return {
-    stability:
-      typeof native?.stability === 'number'
-        ? Math.max(0.35, Math.min(0.75, native.stability))
-        : 0.5,
-    similarity_boost:
-      typeof native?.similarity_boost === 'number'
-        ? Math.max(0.92, Math.min(1, native.similarity_boost))
-        : 0.95,
-    style: 0,
-    use_speaker_boost: native?.use_speaker_boost ?? true,
+    ...(typeof native.stability === 'number' ? { stability: native.stability } : {}),
+    ...(typeof native.similarity_boost === 'number'
+      ? { similarity_boost: native.similarity_boost }
+      : {}),
+    ...(typeof native.style === 'number' ? { style: native.style } : {}),
+    ...(typeof native.use_speaker_boost === 'boolean'
+      ? { use_speaker_boost: native.use_speaker_boost }
+      : {}),
   };
 }
 
@@ -407,7 +407,7 @@ export async function verifyElevenLabsVoiceId(
         body: JSON.stringify({
           text: 'Salam.',
           model_id: 'eleven_multilingual_v2',
-          voice_settings: voiceSettings,
+          ...(voiceSettings ? { voice_settings: voiceSettings } : {}),
         }),
         signal: AbortSignal.timeout(15_000),
       }
@@ -499,7 +499,15 @@ export function resolveFemalePreset(rawName?: string): {
 
   // Direct match to built-in preset IDs or aliases
   const matched =
-    FEMALE_VOICE_PRESETS.find((p) => p.id === lower) ||
+    FEMALE_VOICE_PRESETS.find(
+      (p) =>
+        p.id === lower ||
+        p.characterName.toLowerCase() === lower ||
+        p.characterName
+          .toLowerCase()
+          .split('/')
+          .some((part) => part.trim() === lower)
+    ) ||
     (lower === 'gigi' ||
     lower === 'zoya' ||
     lower === 'video' ||
@@ -704,7 +712,9 @@ async function requestElevenLabsSts(
   const form = new FormData();
   form.append('audio', new Blob([new Uint8Array(mp3Buffer)], { type: 'audio/mpeg' }), 'voice_note.mp3');
   form.append('model_id', 'eleven_multilingual_sts_v2');
-  form.append('voice_settings', JSON.stringify(voiceSettings));
+  if (voiceSettings) {
+    form.append('voice_settings', JSON.stringify(voiceSettings));
+  }
   form.append('remove_background_noise', 'true');
 
   const endpoint = `https://api.elevenlabs.io/v1/speech-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`;
@@ -726,58 +736,17 @@ async function convertViaElevenLabsSts(
   audioBuffer: Buffer;
   ext: 'mp3';
   usedVoiceId: string;
-  fallbackReason?: string;
 }> {
   const apiKey = resolveElevenLabsApiKey();
   if (!apiKey) {
     throw new Error('ELEVENLABS_API_KEY is not configured.');
   }
 
-  let usedVoiceId = voiceId;
-  let fallbackReason: string | undefined;
   const res = await requestElevenLabsSts(mp3Buffer, voiceId, apiKey);
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     const classified = classifyElevenLabsHttpError(res.status, errText, voiceId);
-    const premadeFallbackId = resolvePremadeFallbackVoiceId(voiceId);
-    if ((res.status === 402 || res.status === 404) && voiceId !== premadeFallbackId) {
-      logger.warn('voicechg', classified.message);
-      fallbackReason = classified.message;
-      usedVoiceId = premadeFallbackId;
-      const fallbackRes = await requestElevenLabsSts(mp3Buffer, premadeFallbackId, apiKey);
-      if (!fallbackRes.ok) {
-        const fbErr = await fallbackRes.text().catch(() => '');
-        const fbClassified = classifyElevenLabsHttpError(fallbackRes.status, fbErr, usedVoiceId);
-        logger.error('voicechg', `ElevenLabs STS premade fallback failed: ${fbClassified.message}`);
-        recordVoiceDiagnostic({
-          status: fbClassified.status,
-          requestedVoiceId: voiceId,
-          actualVoiceId: usedVoiceId,
-          actualProvider: null,
-          fallbackTriggered: true,
-          httpStatus: fallbackRes.status,
-          message: `${classified.message} | Fallback ${fbClassified.message}`,
-        });
-        throw new Error(fbClassified.message);
-      }
-      const arr = await fallbackRes.arrayBuffer();
-      const out = Buffer.from(arr);
-      if (out.length === 0) {
-        throw new Error('ElevenLabs STS returned an empty audio stream.');
-      }
-      recordVoiceDiagnostic({
-        status: classified.status,
-        requestedVoiceId: voiceId,
-        actualVoiceId: usedVoiceId,
-        actualProvider: 'elevenlabs',
-        fallbackTriggered: true,
-        httpStatus: res.status,
-        message: classified.message,
-      });
-      return { audioBuffer: out, ext: 'mp3', usedVoiceId, fallbackReason };
-    }
-
     logger.error('voicechg', classified.message);
     recordVoiceDiagnostic({
       status: classified.status,
@@ -799,13 +768,13 @@ async function convertViaElevenLabsSts(
   recordVoiceDiagnostic({
     status: 'ok',
     requestedVoiceId: voiceId,
-    actualVoiceId: usedVoiceId,
+    actualVoiceId: voiceId,
     actualProvider: 'elevenlabs',
     fallbackTriggered: false,
     httpStatus: 200,
-    message: `Voice ID ${usedVoiceId} converted audio via ElevenLabs STS.`,
+    message: `Voice ID ${voiceId} converted audio via ElevenLabs STS.`,
   });
-  return { audioBuffer: out, ext: 'mp3', usedVoiceId };
+  return { audioBuffer: out, ext: 'mp3', usedVoiceId: voiceId };
 }
 
 export async function synthesizeSpeechFallbackMp3Parts(text: string): Promise<Buffer[]> {
@@ -954,25 +923,17 @@ export async function convertVoiceNoteToFemaleVoice(params: {
   let primaryError: Error | null = null;
 
   if (hasEleven) {
-    try {
-      const sts = await convertViaElevenLabsSts(normalized.buffer, targetElevenLabsVoiceId);
-      rawOutputParts = [sts.audioBuffer];
-      provider = 'elevenlabs';
-      usedVoiceId = sts.usedVoiceId;
-      fallbackReason = sts.fallbackReason;
-    } catch (err) {
-      primaryError = err as Error;
-      logger.warn('voicechg', `ElevenLabs STS failed: ${primaryError.message}`);
-    }
-  }
-
-  if (rawOutputParts.length === 0 && hasGroq) {
+    const sts = await convertViaElevenLabsSts(normalized.buffer, targetElevenLabsVoiceId);
+    rawOutputParts = [sts.audioBuffer];
+    provider = 'elevenlabs';
+    usedVoiceId = sts.usedVoiceId;
+  } else if (hasGroq) {
     transcript = await transcribeAudioWithGroqWhisper(normalized.buffer, normalized.mimeType);
     if (transcript) {
       rawOutputParts = await synthesizeSpeechFallbackMp3Parts(transcript);
       provider = 'google_tts';
       usedVoiceId = 'google_tts';
-      fallbackReason = primaryError?.message;
+      fallbackReason = 'ELEVENLABS_API_KEY is not configured; used fallback TTS.';
     }
   }
 

@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import {
   getEffectivePaidUsers,
   getEnvPaidUsers,
+  invalidateConfigCache,
   loadConfig,
   normalizePaidUserEntry,
   normalizePhone,
@@ -262,6 +263,22 @@ let commandTimingsCache: Record<string, CommandTimingRule> | null = null;
 let voiceChangerCache: VoiceChangerConfig | null = null;
 let runtimeApiKeysCache: RuntimeApiKeysConfig | null = null;
 let liveKeysRefreshPromise: Promise<RuntimeApiKeysConfig> | null = null;
+
+const runtimeVoiceChangeHooks: Array<(voiceId?: string) => void> = [];
+
+export function registerRuntimeVoiceChangeHook(fn: (voiceId?: string) => void): void {
+  runtimeVoiceChangeHooks.push(fn);
+}
+
+function notifyRuntimeVoiceChangeHooks(voiceId?: string): void {
+  for (const hook of runtimeVoiceChangeHooks) {
+    try {
+      hook(voiceId);
+    } catch {
+      // Ignore listener failure
+    }
+  }
+}
 
 registerDbHydrationHook(() => {
   vipsCache = null;
@@ -1445,9 +1462,28 @@ export const vipStore = {
     return {
       chatEnabled: Boolean(matchedSetting?.enabled),
       globalAutoFromMe: cfg.globalAutoFromMe,
-      effectivePreset: matchedSetting?.preset || cfg.defaultPreset || 'aria',
+      effectivePreset: matchedSetting?.preset || cfg.defaultPreset || 'default',
       triggerKeyword: cfg.triggerKeyword || 'voicechg',
     };
+  },
+
+  clearVoiceChangerPresetOverrides(): VoiceChangerConfig {
+    const current = this.getVoiceChangerConfig();
+    const cleanedChats: Record<string, VoiceChangerChatSetting> = {};
+    for (const [k, v] of Object.entries(current.enabledChats)) {
+      cleanedChats[k] = {
+        ...v,
+        preset: undefined,
+      };
+    }
+    const next: VoiceChangerConfig = {
+      ...current,
+      enabledChats: cleanedChats,
+      defaultPreset: 'default',
+    };
+    voiceChangerCache = next;
+    dbSetSync('voice_changer', next);
+    return { ...next, enabledChats: { ...next.enabledChats } };
   },
 
   getRuntimeApiKeys(): RuntimeApiKeysConfig {
@@ -1711,9 +1747,28 @@ export const vipStore = {
         }
       }
     }
+    const prevActiveVoiceId = current.elevenLabsVoiceId;
+    const prevElKey = current.elevenLabsApiKey;
     syncRuntimeApiKeysToProcessEnv(next);
     runtimeApiKeysCache = next;
     dbSetSync('api_keys', next);
+
+    const voiceIdChanged =
+      patch.elevenLabsVoiceId !== undefined ||
+      (patch.addVoiceId !== undefined && patch.activateAddedVoice !== false) ||
+      (patch.editVoiceNewId !== undefined && patch.activateEditedVoice !== false) ||
+      patch.removeVoiceId !== undefined ||
+      next.elevenLabsVoiceId !== prevActiveVoiceId;
+    const apiKeyChanged =
+      patch.elevenLabsApiKey !== undefined || next.elevenLabsApiKey !== prevElKey;
+
+    if (voiceIdChanged) {
+      this.clearVoiceChangerPresetOverrides();
+    }
+    if (voiceIdChanged || apiKeyChanged) {
+      notifyRuntimeVoiceChangeHooks(next.elevenLabsVoiceId);
+    }
+
     return {
       ...next,
       savedVoiceIds: next.savedVoiceIds ? next.savedVoiceIds.map((v) => ({ ...v })) : [],
@@ -1721,8 +1776,18 @@ export const vipStore = {
   },
 
   reloadRuntimeApiKeysFromDb(): RuntimeApiKeysConfig {
+    const prevVoiceId = runtimeApiKeysCache?.elevenLabsVoiceId;
+    const prevElKey = runtimeApiKeysCache?.elevenLabsApiKey;
     runtimeApiKeysCache = null;
-    return this.getRuntimeApiKeys();
+    voiceChangerCache = null;
+    const fresh = this.getRuntimeApiKeys();
+    if (
+      (prevVoiceId !== undefined && fresh.elevenLabsVoiceId !== prevVoiceId) ||
+      (prevElKey !== undefined && fresh.elevenLabsApiKey !== prevElKey)
+    ) {
+      notifyRuntimeVoiceChangeHooks(fresh.elevenLabsVoiceId);
+    }
+    return fresh;
   },
 
   async refreshRuntimeApiKeysLive(): Promise<RuntimeApiKeysConfig> {
@@ -1743,7 +1808,8 @@ export const vipStore = {
   },
 
   async syncRuntimeApiKeysFromRemote(): Promise<RuntimeApiKeysConfig> {
-    await refreshStoreKeysFromRemote(['api_keys', 'settings', 'groups']);
+    await refreshStoreKeysFromRemote(['api_keys', 'settings', 'groups', 'voice_changer']);
+    invalidateConfigCache();
     return this.reloadRuntimeApiKeysFromDb();
   },
 

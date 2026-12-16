@@ -265,6 +265,7 @@ export function BotControls({
         menuChannelJid: _menuJid,
         menuChannelName: _menuName,
         menuChannelUrl: _menuUrl,
+        jarvisOutputMode: _outputMode,
         ...generalConfigPayload
       } = form;
       const res = await fetch('/api/config', {
