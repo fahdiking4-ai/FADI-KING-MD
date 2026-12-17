@@ -27,6 +27,7 @@ import {
 import type {
   AdminAiSettingsView,
   BotConfigView,
+  FullVoicePipelineDiagnosticView,
   GroupConfig,
   JarvisOutputMode,
   KeyConfigSource,
@@ -127,6 +128,8 @@ export function BotAiSettingsSection({
   const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [pipelineDiagnostic, setPipelineDiagnostic] =
+    useState<FullVoicePipelineDiagnosticView | null>(null);
 
   function showClipboardBadge(field: string, label: 'Copied!' | 'Pasted!') {
     if (clipboardTimerRef.current) {
@@ -515,12 +518,20 @@ export function BotAiSettingsSection({
       if (data.aiSettings) {
         setSettings(data.aiSettings);
       }
-      if (data.diagnostic?.status === 'ok') {
-        setFeedback({ type: 'ok', text: data.diagnostic.message });
+      if (data.pipeline) {
+        setPipelineDiagnostic(data.pipeline as FullVoicePipelineDiagnosticView);
+      }
+      if (data.pipeline?.ok || data.diagnostic?.status === 'ok') {
+        setFeedback({ type: 'ok', text: data.diagnostic?.message || 'Full voice pipeline passed.' });
       } else {
         setFeedback({
           type: 'err',
-          text: data.diagnostic?.message || data.error || 'Voice ID check failed.',
+          text:
+            data.diagnostic?.message ||
+            data.pipeline?.groq?.error ||
+            data.pipeline?.whatsappFormat?.error ||
+            data.error ||
+            'Voice ID check failed.',
         });
       }
     } catch {
@@ -1633,6 +1644,82 @@ export function BotAiSettingsSection({
               </div>
             </div>
           )}
+
+        {pipelineDiagnostic && (
+          <div className="rounded-xl bg-[#0A0714]/90 border border-white/[0.1] p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-white">
+                4-Stage Voice Pipeline Diagnostic ({pipelineDiagnostic.mapping.characterLabel} ·{' '}
+                <span className="font-mono text-[#C4B5FD]">{pipelineDiagnostic.mapping.voiceId}</span>)
+              </span>
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                  pipelineDiagnostic.ok
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                }`}
+              >
+                {pipelineDiagnostic.ok ? 'ALL 4 STAGES PASSED' : 'ACTION REQUIRED'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+              <div className="rounded-lg bg-[#06040E] border border-white/[0.06] p-2.5 space-y-1">
+                <div className="font-mono text-[10px] text-[#9E97C2]">1. KEYS &amp; VOICE MAP</div>
+                <div className="text-white font-semibold">
+                  Groq: {pipelineDiagnostic.keys.groqSource.toUpperCase()} · EL:{' '}
+                  {pipelineDiagnostic.keys.elevenLabsSource.toUpperCase()}
+                </div>
+                <div className="font-mono text-[10px] text-emerald-300 truncate">
+                  Exact ID: {pipelineDiagnostic.mapping.exactMatch ? 'MATCHED' : 'MISMATCH'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#06040E] border border-white/[0.06] p-2.5 space-y-1">
+                <div className="font-mono text-[10px] text-[#9E97C2]">2. GROQ URDU REPLY</div>
+                <div
+                  className={`font-semibold ${
+                    pipelineDiagnostic.groq.ok ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {pipelineDiagnostic.groq.ok ? 'OK (Generated)' : 'FAILED'}
+                </div>
+                <div className="text-[10px] text-[#B8B2D8] truncate">
+                  {pipelineDiagnostic.groq.replyPreview || pipelineDiagnostic.groq.error || '-'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#06040E] border border-white/[0.06] p-2.5 space-y-1">
+                <div className="font-mono text-[10px] text-[#9E97C2]">3. ELEVENLABS TTS</div>
+                <div
+                  className={`font-semibold ${
+                    pipelineDiagnostic.elevenlabs.ok ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                >
+                  HTTP {pipelineDiagnostic.elevenlabs.httpStatus ?? 'ERR'} ·{' '}
+                  {pipelineDiagnostic.elevenlabs.mp3Bytes} B MP3
+                </div>
+                <div className="text-[10px] text-[#B8B2D8] truncate">
+                  {pipelineDiagnostic.elevenlabs.diagnostic.status}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#06040E] border border-white/[0.06] p-2.5 space-y-1">
+                <div className="font-mono text-[10px] text-[#9E97C2]">4. WHATSAPP OGG/OPUS</div>
+                <div
+                  className={`font-semibold ${
+                    pipelineDiagnostic.whatsappFormat.ok ? 'text-emerald-300' : 'text-[#9E97C2]'
+                  }`}
+                >
+                  {pipelineDiagnostic.whatsappFormat.ok
+                    ? `${pipelineDiagnostic.whatsappFormat.oggBytes} B · ${pipelineDiagnostic.whatsappFormat.seconds}s PTT`
+                    : pipelineDiagnostic.whatsappFormat.ffmpegAvailable
+                      ? 'FFmpeg Ready (Waiting MP3)'
+                      : 'FFmpeg Missing'}
+                </div>
+                <div className="font-mono text-[10px] text-[#8D85B8] truncate">
+                  {pipelineDiagnostic.whatsappFormat.error || pipelineDiagnostic.whatsappFormat.mimetype}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
           <div className="text-[11px] text-[#9E97C2]">

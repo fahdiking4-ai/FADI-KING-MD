@@ -45,6 +45,7 @@ import {
 import { commandRateLimiter, getRandomDelayMs } from '../utils/rateLimiter.ts';
 import { formatDurationHuman } from '../utils/reminderStore.ts';
 import { vipStore } from '../utils/vipStore.ts';
+import { liveStore } from '../utils/liveStore.ts';
 import {
   consumeOneShotVoiceChg,
   convertVoiceNoteToFemaleVoice,
@@ -207,6 +208,22 @@ const autoReactChatCooldown = new Map<string, number>();
 const assistantChatCooldown = new Map<string, number>();
 const assistantInFlightChats = new Set<string>();
 let lastMissingGroqWarnAt = 0;
+let lastVoiceFailureAlertAt = 0;
+
+function recordThrottledVoiceAlert(title: string, message: string): void {
+  const now = Date.now();
+  if (now - lastVoiceFailureAlertAt < 60_000) return;
+  lastVoiceFailureAlertAt = now;
+  try {
+    liveStore.addAlert({
+      title,
+      message: message.slice(0, 320),
+      level: 'important',
+    });
+  } catch {
+    // Ignore alert persistence failure
+  }
+}
 
 function rememberAiBotSentMsgId(id: string | undefined | null): void {
   if (!id) return;
@@ -292,6 +309,7 @@ async function notifyIfMentionedAfk(
 export interface IncomingMessageHandlerOptions {
   sessionKey?: string;
   onConnectionLost?: (err: unknown) => void;
+  isSocketActive?: () => boolean;
 }
 
 export function isTransportDisconnectError(err: unknown): boolean {
@@ -387,6 +405,9 @@ export async function handleIncomingMessage(
 
   try {
     if (!msg.message || !msg.key?.remoteJid) return;
+    if (handlerOpts.isSocketActive && !handlerOpts.isSocketActive()) {
+      return;
+    }
     const cfg = loadConfig();
     if (msg.key.remoteJid === 'status@broadcast') {
       if (cfg.autoStatusSeen && !msg.key.fromMe && msg.key.id) {
@@ -960,22 +981,30 @@ export async function handleIncomingMessage(
           if (wantsVoiceOutput) {
             const voiceNote = await voicePromise;
             if (voiceNote && Buffer.isBuffer(voiceNote.buffer) && voiceNote.buffer.length > 0) {
-              const sentVoice = await sendWhatsAppVoiceNote(sock, chatId, voiceNote, {
-                quoted: msg,
-                logModule: 'assistant',
-              });
-              if (sentVoice?.key?.id) {
-                rememberAiBotSentMsgId(sentVoice.key.id);
-              }
-              if (!wantsTextOutput && isGroup) {
-                recordChatMessage(chatId, 'bot@assistant', 'Fadi King Assistant', '[Generated Image + Voice Reply]');
+              try {
+                const sentVoice = await sendWhatsAppVoiceNote(sock, chatId, voiceNote, {
+                  quoted: msg,
+                  logModule: 'assistant',
+                });
+                if (sentVoice?.key?.id) {
+                  rememberAiBotSentMsgId(sentVoice.key.id);
+                }
+                if (!wantsTextOutput && isGroup) {
+                  recordChatMessage(chatId, 'bot@assistant', 'Fadi King Assistant', '[Generated Image + Voice Reply]');
+                }
+              } catch (sendVoiceErr) {
+                const sendErrMsg = (sendVoiceErr as Error).message || 'WhatsApp voice send failed';
+                logger.error('assistant', `Image voice send failed in ${chatId}: ${sendErrMsg}`);
+                recordThrottledVoiceAlert('WhatsApp Voice Send Failed', sendErrMsg);
+                if (isTransportDisconnectError(sendVoiceErr)) {
+                  onConnectionLost?.(sendVoiceErr);
+                }
               }
             } else {
               const diag = getLastVoiceDiagnostic();
-              logger.error(
-                'assistant',
-                `Image voice intro failed in ${chatId} (${diag.httpStatus ? `HTTP ${diag.httpStatus}` : diag.status}): ${diag.message}`
-              );
+              const reasonText = `${diag.httpStatus ? `HTTP ${diag.httpStatus}` : diag.status}: ${diag.message}`;
+              logger.error('assistant', `Image voice intro failed in ${chatId} (${reasonText})`);
+              recordThrottledVoiceAlert('Voice Synthesis Failed', reasonText);
             }
           }
 
@@ -1030,6 +1059,7 @@ export async function handleIncomingMessage(
           await new Promise((r) => setTimeout(r, targetDelay - elapsed));
         }
 
+        let textAlreadySent = false;
         if (wantsTextForReply) {
           const sentText = await sendWithTimeout(
             sock,
@@ -1041,6 +1071,7 @@ export async function handleIncomingMessage(
             { quoted: msg }
           );
           if (sentText?.key?.id) {
+            textAlreadySent = true;
             rememberAiBotSentMsgId(sentText.key.id);
           }
           if (isGroup) {
@@ -1050,48 +1081,67 @@ export async function handleIncomingMessage(
 
         if (wantsVoiceForReply) {
           const voiceNote = await voicePromise;
+          let voiceSentOk = false;
+          let voiceFailureReason = '';
+
           if (voiceNote && Buffer.isBuffer(voiceNote.buffer) && voiceNote.buffer.length > 0) {
-            const sentVoice = await sendWhatsAppVoiceNote(sock, chatId, voiceNote, {
-              quoted: msg,
-              logModule: 'assistant',
-            });
-            if (sentVoice?.key?.id) {
-              rememberAiBotSentMsgId(sentVoice.key.id);
+            try {
+              const sentVoice = await sendWhatsAppVoiceNote(sock, chatId, voiceNote, {
+                quoted: msg,
+                logModule: 'assistant',
+              });
+              if (sentVoice?.key?.id) {
+                voiceSentOk = true;
+                rememberAiBotSentMsgId(sentVoice.key.id);
+                if (!wantsTextForReply && isGroup) {
+                  recordChatMessage(chatId, 'bot@assistant', 'Fadi King Assistant', '[Female Voice Reply]');
+                }
+                logger.cmd(
+                  'assistant',
+                  `Replied in ${chatId} (${isAudioInput ? 'audio-to-audio' : outputMode}: ${voiceNote.provider} voice ${voiceNote.voiceId})`
+                );
+              } else {
+                voiceFailureReason = 'WhatsApp did not return a message acknowledgment for the voice note.';
+              }
+            } catch (sendVoiceErr) {
+              voiceFailureReason = `WhatsApp audio send failed: ${(sendVoiceErr as Error).message}`;
+              if (isTransportDisconnectError(sendVoiceErr)) {
+                logger.error('assistant', `Voice send transport disconnect in ${chatId}: ${voiceFailureReason}`);
+                onConnectionLost?.(sendVoiceErr);
+                return;
+              }
             }
-            if (!wantsTextForReply && isGroup) {
-              recordChatMessage(chatId, 'bot@assistant', 'Fadi King Assistant', '[Female Voice Reply]');
-            }
-            logger.cmd(
-              'assistant',
-              `Replied in ${chatId} (${isAudioInput ? 'audio-to-audio' : outputMode}: ${voiceNote.provider} voice ${voiceNote.voiceId})`
-            );
           } else {
             const diag = getLastVoiceDiagnostic();
-            logger.error(
-              'assistant',
-              `Voice generation returned no valid audio in ${chatId} (${diag.httpStatus ? `HTTP ${diag.httpStatus}` : diag.status}): ${diag.message}`
-            );
-            if (isAudioInput && outputMode === 'text_only') {
-              // If incoming audio-to-audio voice synthesis fails under text_only, still deliver text response
+            voiceFailureReason = `${diag.httpStatus ? `HTTP ${diag.httpStatus}` : diag.status}: ${diag.message}`;
+          }
+
+          if (!voiceSentOk) {
+            logger.error('assistant', `Voice delivery failed in ${chatId} (${voiceFailureReason})`);
+            recordThrottledVoiceAlert('Voice Reply Failed', voiceFailureReason);
+
+            if (!textAlreadySent) {
+              const ownerNotice = isActivePairedUser
+                ? `${finalText}\n\n_⚠️ Voice note unavailable (${voiceFailureReason})_`
+                : finalText;
               const sentFallbackText = await sendWithTimeout(
                 sock,
                 chatId,
                 {
-                  text: finalText,
+                  text: ownerNotice,
                   ...(isGroup && mentionJid ? { mentions: [mentionJid] } : {}),
                 },
                 { quoted: msg }
-              );
+              ).catch((fallbackErr) => {
+                logger.error('assistant', `Text fallback after voice failure also failed: ${(fallbackErr as Error).message}`);
+                if (isTransportDisconnectError(fallbackErr)) {
+                  onConnectionLost?.(fallbackErr);
+                }
+                return undefined;
+              });
               if (sentFallbackText?.key?.id) {
                 rememberAiBotSentMsgId(sentFallbackText.key.id);
               }
-            } else if (!wantsTextForReply) {
-              logger.warn(
-                'assistant',
-                `Voice synthesis produced no audio in ${chatId} under strict voice_only mode; text fallback blocked.`
-              );
-            } else {
-              logger.cmd('assistant', `Replied in ${chatId} (both mode: text delivered, voice unavailable)`);
             }
           }
         } else {
@@ -1102,7 +1152,9 @@ export async function handleIncomingMessage(
           void sock.sendPresenceUpdate('paused', chatId).catch(() => {});
         }
       } catch (assistantErr) {
-        logger.error('assistant', `Assistant auto-reply error: ${(assistantErr as Error).message}`);
+        const errMsg = (assistantErr as Error).message || 'Assistant auto-reply failed';
+        logger.error('assistant', `Assistant auto-reply error in ${chatId}: ${errMsg}`);
+        recordThrottledVoiceAlert('Assistant Reply Error', errMsg);
         if (isTransportDisconnectError(assistantErr)) {
           onConnectionLost?.(assistantErr);
         }

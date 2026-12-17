@@ -459,12 +459,23 @@ function resolveFfmpegBin(): string {
   return 'ffmpeg';
 }
 
+function stripOuterQuotes(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (
+    (clean.startsWith('"') && clean.endsWith('"')) ||
+    (clean.startsWith("'") && clean.endsWith("'"))
+  ) {
+    return clean.slice(1, -1).trim();
+  }
+  return clean;
+}
+
 export function resolveElevenLabsApiKey(): string {
-  const dbKey = (vipStore.getRuntimeApiKeys().elevenLabsApiKey || '').trim();
+  const dbKey = stripOuterQuotes(vipStore.getRuntimeApiKeys().elevenLabsApiKey || '');
   if (dbKey && dbKey.length >= 10 && !dbKey.startsWith('MY_')) {
     return dbKey;
   }
-  const envKey = (process.env.ELEVENLABS_API_KEY || '').trim();
+  const envKey = stripOuterQuotes(process.env.ELEVENLABS_API_KEY || '');
   if (envKey && envKey.length >= 10 && !envKey.startsWith('MY_')) {
     return envKey;
   }
@@ -830,11 +841,24 @@ export async function sendWhatsAppVoiceNote(
     logModule?: string;
     useDirectSend?: boolean;
   }
-): Promise<WAMessage | undefined> {
+): Promise<WAMessage> {
   const mod = options?.logModule || 'voice';
   if (!voice || !Buffer.isBuffer(voice.buffer) || voice.buffer.length === 0) {
-    logger.error(mod, `Skipped sending voice note in ${chatId}: audio buffer is empty or invalid.`);
-    return undefined;
+    const err = new Error(`Audio buffer is empty or invalid for ${chatId}.`);
+    logger.error(mod, `Cannot send voice note in ${chatId}: ${err.message}`);
+    throw err;
+  }
+
+  const ws = (sock as unknown as { ws?: { isClosed?: boolean; isClosing?: boolean; socket?: { readyState?: number } } }).ws;
+  const wsDead = Boolean(
+    ws?.isClosed ||
+      ws?.isClosing ||
+      (typeof ws?.socket?.readyState === 'number' && ws.socket.readyState > 1)
+  );
+  if (wsDead || !sock.user?.id) {
+    const err = new Error(`WhatsApp socket is not active/open for sending voice note to ${chatId}.`);
+    logger.error(mod, err.message);
+    throw err;
   }
 
   const mimetype = String(voice.mimetype || '').trim() || 'audio/ogg; codecs=opus';
@@ -860,9 +884,13 @@ export async function sendWhatsAppVoiceNote(
         options?.quoted ? { quoted: options.quoted } : undefined
       );
 
-  if (sent?.key?.id) {
-    markBotGeneratedVoiceMsgId(sent.key.id);
+  if (!sent?.key?.id) {
+    const err = new Error(`WhatsApp sendMessage returned no message ID for voice note in ${chatId}.`);
+    logger.error(mod, err.message);
+    throw err;
   }
+
+  markBotGeneratedVoiceMsgId(sent.key.id);
   return sent;
 }
 

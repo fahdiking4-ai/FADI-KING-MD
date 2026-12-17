@@ -123,6 +123,34 @@ export interface ActiveSessionInfo {
   createdAt: string;
 }
 
+export interface ActiveWhatsAppIdEntry {
+  sessionId: string;
+  jid: string;
+  phone: string;
+  name: string;
+  isMain: boolean;
+  isPrimary: boolean;
+  attached: boolean;
+  connectedAt: string;
+  lastActivityAt: string;
+}
+
+export interface ActiveRoutingTransferEvent {
+  fromSessionId: string | null;
+  toSessionId: string | null;
+  reason: string;
+  timestamp: string;
+}
+
+export interface ActiveRoutingState {
+  activeIds: ActiveWhatsAppIdEntry[];
+  primarySessionId: string | null;
+  totalActive: number;
+  transferCount: number;
+  lastTransfer: ActiveRoutingTransferEvent | null;
+  checkedAt: string;
+}
+
 interface MainBotState {
   status: ConnectionStatus;
   qrDataUrl: string | null;
@@ -247,6 +275,11 @@ const bootOverlap440Count = new Map<string, number>();
 const messageCache = new Map<string, WAMessage>();
 const messageByIdCache = new Map<string, WAMessage>();
 const pendingFreshPairs = new Set<string>();
+const attachedBotSockets = new WeakMap<WASocket, { sessionKey: string; detach: () => void }>();
+const activeIdsRegistry = new Map<string, ActiveWhatsAppIdEntry>();
+let primaryActiveSessionId: string | null = null;
+let routingTransferCount = 0;
+let lastRoutingTransfer: ActiveRoutingTransferEvent | null = null;
 
 export function isSocketWsDead(
   sock: WASocket | null | undefined,
@@ -260,6 +293,360 @@ export function isSocketWsDead(
   if (typeof rawReadyState === 'number' && rawReadyState > 1) return true;
   if (ws.isOpen === false && !(options?.allowConnecting && ws.isConnecting)) return true;
   return false;
+}
+
+export function isSessionSocketTrulyActive(
+  sessionKey: string,
+  sock: WASocket | null | undefined
+): boolean {
+  if (!sock || isSocketWsDead(sock)) return false;
+  if (!sock.user?.id) return false;
+  if (sock.authState?.creds?.registered === false) return false;
+  if (sessionKey === 'main') {
+    return mainSock === sock && botState.status === 'connected';
+  }
+  const sub = vipSubSockets.get(sessionKey);
+  return Boolean(sub && sub.sock === sock && sub.info.status === 'connected');
+}
+
+function detachBotHandlersFromSocket(sock: WASocket | null | undefined, reason?: string): void {
+  if (!sock) return;
+  const attached = attachedBotSockets.get(sock);
+  if (!attached) return;
+  try {
+    attached.detach();
+  } catch {
+    // Ignore listener cleanup errors
+  }
+  attachedBotSockets.delete(sock);
+  logger.info(
+    'routing',
+    `Detached bot handlers from inactive session "${attached.sessionKey}"${reason ? ` (${reason})` : ''}.`
+  );
+}
+
+function attachBotHandlersToActiveSocket(params: {
+  sock: WASocket;
+  sessionKey: string;
+  isCurrentGeneration: () => boolean;
+}): boolean {
+  const { sock, sessionKey, isCurrentGeneration } = params;
+  if (!isCurrentGeneration() || !isSessionSocketTrulyActive(sessionKey, sock)) {
+    logger.warn(
+      'routing',
+      `Skipped attaching bot handlers to "${sessionKey}" because WhatsApp ID is not active.`
+    );
+    return false;
+  }
+  if (attachedBotSockets.has(sock)) {
+    return true;
+  }
+
+  const isHandlerAllowed = () =>
+    isCurrentGeneration() &&
+    isSessionSocketTrulyActive(sessionKey, sock) &&
+    attachedBotSockets.has(sock);
+
+  const onMessagesUpsert = ({
+    messages,
+    type,
+    requestId,
+  }: {
+    messages: WAMessage[];
+    type: string;
+    requestId?: string;
+  }) => {
+    if (!isHandlerAllowed()) return;
+    lastSocketRxAt.set(sock, Date.now());
+    void processSocketUpsertMessages(sock, messages, type, sessionKey, requestId);
+  };
+
+  const onMessagesUpdate = (
+    updates: Array<{
+      key: WAMessageKey;
+      update: { message?: WAMessage['message'] | null; messageStubType?: number | null };
+    }>
+  ) => {
+    if (!isHandlerAllowed()) return;
+    lastSocketRxAt.set(sock, Date.now());
+    processSocketMessageUpdates(sock, updates, sessionKey);
+  };
+
+  const onHistorySet = ({
+    chats,
+    messages,
+  }: {
+    chats?: Array<{ id?: string | null; name?: string | null; conversationTimestamp?: unknown }>;
+    messages?: WAMessage[];
+  }) => {
+    if (!isHandlerAllowed()) return;
+    for (const c of chats || []) {
+      if (c.id && c.id !== 'status@broadcast') {
+        upsertSessionChatMeta(
+          sessionKey,
+          normalizeBareJid(c.id),
+          c.name || undefined,
+          toTimestampMs(c.conversationTimestamp as number | undefined) || undefined
+        );
+      }
+    }
+    for (const msg of messages || []) {
+      try {
+        if (msg.message && msg.key?.remoteJid !== 'status@broadcast') {
+          const check = inspectMessagePayload(msg.message);
+          if (check.isThreat) {
+            sanitizeMessageInPlace(msg);
+            continue;
+          }
+        }
+        if (msg.key?.remoteJid === 'status@broadcast' || hasGroupStatusMedia(msg.message)) {
+          void recordBroadcastStatus(sock, msg, sessionKey);
+        }
+        cacheMessage(msg);
+        void precacheViewOnceMedia(
+          sock,
+          msg,
+          hasUnavailableViewOnceKey(msg.key?.id) ? { forceCache: true } : undefined
+        );
+        void recordSocketMessageToLiveStore(sock, sessionKey, msg);
+      } catch {
+        // Ignore malformed history sync item
+      }
+    }
+  };
+
+  const onChatsUpsert = (
+    chats: Array<{ id?: string | null; name?: string | null; conversationTimestamp?: unknown }>
+  ) => {
+    if (!isHandlerAllowed()) return;
+    for (const c of chats) {
+      if (c.id && c.id !== 'status@broadcast') {
+        upsertSessionChatMeta(
+          sessionKey,
+          normalizeBareJid(c.id),
+          c.name || undefined,
+          toTimestampMs(c.conversationTimestamp as number | undefined) || undefined
+        );
+      }
+    }
+  };
+
+  const onChatsUpdate = (
+    updates: Array<{ id?: string | null; name?: string | null; conversationTimestamp?: unknown }>
+  ) => {
+    if (!isHandlerAllowed()) return;
+    for (const c of updates) {
+      if (c.id && c.id !== 'status@broadcast') {
+        upsertSessionChatMeta(
+          sessionKey,
+          normalizeBareJid(c.id),
+          c.name || undefined,
+          toTimestampMs(c.conversationTimestamp as number | undefined) || undefined
+        );
+      }
+    }
+  };
+
+  const onGroupParticipantsUpdate = async (
+    update: Parameters<typeof handleGroupParticipantsUpdate>[1]
+  ) => {
+    if (!isHandlerAllowed()) return;
+    await handleGroupParticipantsUpdate(sock, update);
+  };
+
+  const onGroupsUpdate = (updates: Array<{ id?: string }>) => {
+    if (!isHandlerAllowed()) return;
+    for (const g of updates) {
+      if (g.id) invalidateGroupMetadataCache(g.id);
+    }
+  };
+
+  const onContactsUpsert = (
+    contacts: Array<{ id?: string; notify?: string | null; name?: string | null; verifiedName?: string | null }>
+  ) => {
+    if (!isHandlerAllowed()) return;
+    for (const c of contacts) {
+      rememberUserName(c.id, c.notify || c.name || c.verifiedName);
+    }
+  };
+
+  const onContactsUpdate = (
+    contacts: Array<{ id?: string; notify?: string | null; name?: string | null; verifiedName?: string | null }>
+  ) => {
+    if (!isHandlerAllowed()) return;
+    for (const c of contacts) {
+      rememberUserName(c.id, c.notify || c.name || c.verifiedName);
+    }
+  };
+
+  const onCall = (
+    calls: Array<{ id: string; from: string; status: string; isVideo?: boolean; isGroup?: boolean }>
+  ) => {
+    if (!isHandlerAllowed()) return;
+    void handleIncomingCalls(sock, calls);
+  };
+
+  sock.ev.on('messages.upsert', onMessagesUpsert);
+  sock.ev.on('messages.update', onMessagesUpdate);
+  sock.ev.on('messaging-history.set', onHistorySet);
+  sock.ev.on('chats.upsert', onChatsUpsert);
+  sock.ev.on('chats.update', onChatsUpdate);
+  sock.ev.on('group-participants.update', onGroupParticipantsUpdate);
+  sock.ev.on('groups.update', onGroupsUpdate);
+  sock.ev.on('contacts.upsert', onContactsUpsert);
+  sock.ev.on('contacts.update', onContactsUpdate);
+  sock.ev.on('call', onCall);
+
+  attachedBotSockets.set(sock, {
+    sessionKey,
+    detach: () => {
+      sock.ev.off('messages.upsert', onMessagesUpsert);
+      sock.ev.off('messages.update', onMessagesUpdate);
+      sock.ev.off('messaging-history.set', onHistorySet);
+      sock.ev.off('chats.upsert', onChatsUpsert);
+      sock.ev.off('chats.update', onChatsUpdate);
+      sock.ev.off('group-participants.update', onGroupParticipantsUpdate);
+      sock.ev.off('groups.update', onGroupsUpdate);
+      sock.ev.off('contacts.upsert', onContactsUpsert);
+      sock.ev.off('contacts.update', onContactsUpdate);
+      sock.ev.off('call', onCall);
+    },
+  });
+
+  logger.info(
+    'routing',
+    `Attached bot handlers to verified active WhatsApp ID "${sessionKey}" (${sock.user?.id || 'connected'}).`
+  );
+  return true;
+}
+
+function refreshActiveIdsRegistry(reason = 'sync'): ActiveRoutingState {
+  const cfg = loadConfig();
+  const prevPrimary = primaryActiveSessionId;
+  const liveCandidates = new Map<string, { sock: WASocket; entry: ActiveWhatsAppIdEntry }>();
+
+  if (mainSock) {
+    if (isSessionSocketTrulyActive('main', mainSock)) {
+      const jid = mainSock.user?.id || '';
+      const phone =
+        botState.connectedUser?.phone || normalizePhone(jid.split('@')[0].split(':')[0]);
+      const connMs = socketConnectedAt.get(mainSock) || Date.now();
+      const rxMs = lastSocketRxAt.get(mainSock) || connMs;
+      liveCandidates.set('main', {
+        sock: mainSock,
+        entry: {
+          sessionId: 'main',
+          jid,
+          phone,
+          name: botState.connectedUser?.name || mainSock.user?.name || cfg.botName,
+          isMain: true,
+          isPrimary: false,
+          attached: attachedBotSockets.has(mainSock),
+          connectedAt: new Date(connMs).toISOString(),
+          lastActivityAt: new Date(rxMs).toISOString(),
+        },
+      });
+    } else {
+      detachBotHandlersFromSocket(mainSock, `inactive main during ${reason}`);
+    }
+  }
+
+  for (const [sid, sub] of vipSubSockets.entries()) {
+    if (isSessionSocketTrulyActive(sid, sub.sock)) {
+      const jid = sub.sock.user?.id || '';
+      const phone =
+        sub.info.connectedUser?.phone ||
+        sub.info.phone ||
+        normalizePhone(jid.split('@')[0].split(':')[0]);
+      const connMs = socketConnectedAt.get(sub.sock) || Date.now();
+      const rxMs = lastSocketRxAt.get(sub.sock) || connMs;
+      liveCandidates.set(sid, {
+        sock: sub.sock,
+        entry: {
+          sessionId: sid,
+          jid,
+          phone,
+          name: sub.info.connectedUser?.name || sub.sock.user?.name || `+${phone}`,
+          isMain: false,
+          isPrimary: false,
+          attached: attachedBotSockets.has(sub.sock),
+          connectedAt: new Date(connMs).toISOString(),
+          lastActivityAt: new Date(rxMs).toISOString(),
+        },
+      });
+    } else {
+      detachBotHandlersFromSocket(sub.sock, `inactive ${sid} during ${reason}`);
+    }
+  }
+
+  activeIdsRegistry.clear();
+  for (const [sid, item] of liveCandidates.entries()) {
+    activeIdsRegistry.set(sid, item.entry);
+  }
+
+  let nextPrimary: string | null = null;
+  if (liveCandidates.has('main')) {
+    nextPrimary = 'main';
+  } else if (prevPrimary && liveCandidates.has(prevPrimary)) {
+    nextPrimary = prevPrimary;
+  } else {
+    const firstSub = Array.from(liveCandidates.keys())[0];
+    nextPrimary = firstSub || null;
+  }
+
+  if (prevPrimary !== nextPrimary) {
+    if (prevPrimary && nextPrimary) {
+      routingTransferCount += 1;
+      lastRoutingTransfer = {
+        fromSessionId: prevPrimary,
+        toSessionId: nextPrimary,
+        reason,
+        timestamp: new Date().toISOString(),
+      };
+      logger.info(
+        'routing',
+        `Auto-transferred primary bot routing from "${prevPrimary}" to active WhatsApp ID "${nextPrimary}" (${reason}).`
+      );
+    } else if (!prevPrimary && nextPrimary) {
+      lastRoutingTransfer = {
+        fromSessionId: null,
+        toSessionId: nextPrimary,
+        reason,
+        timestamp: new Date().toISOString(),
+      };
+      logger.info('routing', `Primary bot routing assigned to active WhatsApp ID "${nextPrimary}" (${reason}).`);
+    } else if (prevPrimary && !nextPrimary) {
+      lastRoutingTransfer = {
+        fromSessionId: prevPrimary,
+        toSessionId: null,
+        reason,
+        timestamp: new Date().toISOString(),
+      };
+      logger.warn(
+        'routing',
+        `Primary active WhatsApp ID "${prevPrimary}" dropped (${reason}); no fallback active IDs currently online.`
+      );
+    }
+    primaryActiveSessionId = nextPrimary;
+  }
+
+  const activeIds = Array.from(activeIdsRegistry.values()).map((entry) => ({
+    ...entry,
+    isPrimary: entry.sessionId === primaryActiveSessionId,
+  }));
+
+  return {
+    activeIds,
+    primarySessionId: primaryActiveSessionId,
+    totalActive: activeIds.length,
+    transferCount: routingTransferCount,
+    lastTransfer: lastRoutingTransfer,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export function getActiveIdsState(): ActiveRoutingState {
+  return refreshActiveIdsRegistry('status_check');
 }
 
 function trackSocketActivity(sock: WASocket): void {
@@ -371,12 +758,14 @@ export async function probeSocketAlive(
 function triggerSocketHealthRecovery(sock: WASocket, sessionKey: string, reason: string): void {
   if (sessionKey === 'main') {
     if (mainSock !== sock) return;
-    logger.warn('watchdog', `Main socket transport stalled (${reason}). Recycling connection...`);
+    logger.warn('watchdog', `Main socket transport stalled (${reason}). Detaching & recycling connection...`);
     mainBotGeneration += 1;
     mainSock = null;
     botState.status = 'disconnected';
     botState.connectedUser = null;
+    detachBotHandlersFromSocket(sock, reason);
     forceCloseSocket(sock, new Boom(reason, { statusCode: DisconnectReason.connectionLost }));
+    refreshActiveIdsRegistry(`main_stalled:${reason}`);
     if (hasSavedSessionAuth('main') && !reconnectTimer) {
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
@@ -388,12 +777,14 @@ function triggerSocketHealthRecovery(sock: WASocket, sessionKey: string, reason:
 
   const active = vipSubSockets.get(sessionKey);
   if (!active || active.sock !== sock) return;
-  logger.warn('watchdog', `Session ${sessionKey} transport stalled (${reason}). Recycling connection...`);
+  logger.warn('watchdog', `Session ${sessionKey} transport stalled (${reason}). Detaching & recycling connection...`);
   const nextGen = (subSessionGenerations.get(sessionKey) || 0) + 1;
   subSessionGenerations.set(sessionKey, nextGen);
   active.info.status = 'disconnected';
   vipSubSockets.delete(sessionKey);
+  detachBotHandlersFromSocket(sock, reason);
   forceCloseSocket(sock, new Boom(reason, { statusCode: DisconnectReason.connectionLost }));
+  refreshActiveIdsRegistry(`sub_stalled:${sessionKey}`);
   if (hasSavedSessionAuth(sessionKey) && !vipReconnectTimers.has(sessionKey)) {
     const cleanPhone = active.info.phone || sessionKey.replace(/^vip_/, '');
     const timer = setTimeout(() => {
@@ -1372,6 +1763,8 @@ async function processSocketUpsertMessages(
       if ((type === 'notify' && !isPdoRecovery) || isRecentNonProtocolAppend || isRecentFromMeVoiceNote) {
         void handleIncomingMessage(sock, msg, getCachedMessage, {
           sessionKey,
+          isSocketActive: () =>
+            isSessionSocketTrulyActive(sessionKey, sock) && attachedBotSockets.has(sock),
           onConnectionLost: () => {
             triggerSocketHealthRecovery(sock, sessionKey, 'Outbound message send failed');
           },
@@ -1433,6 +1826,8 @@ function processSocketMessageUpdates(
           } else {
             void handleIncomingMessage(sock, synthetic, getCachedMessage, {
               sessionKey,
+              isSocketActive: () =>
+                isSessionSocketTrulyActive(sessionKey, sock) && attachedBotSockets.has(sock),
               onConnectionLost: () => {
                 triggerSocketHealthRecovery(sock, sessionKey, 'Outbound update reply failed');
               },
@@ -1447,11 +1842,26 @@ function processSocketMessageUpdates(
 }
 
 export function getPreferredActiveSocket(): WASocket | null {
-  if (mainSock && botState.status === 'connected') return mainSock;
-  for (const entry of vipSubSockets.values()) {
-    if (entry.info.status === 'connected') return entry.sock;
+  const routing = refreshActiveIdsRegistry('preferred_lookup');
+  const preferredId = routing.primarySessionId;
+  if (preferredId === 'main' && isSessionSocketTrulyActive('main', mainSock)) {
+    return mainSock;
   }
-  return mainSock;
+  if (preferredId) {
+    const preferredSub = vipSubSockets.get(preferredId);
+    if (preferredSub && isSessionSocketTrulyActive(preferredId, preferredSub.sock)) {
+      return preferredSub.sock;
+    }
+  }
+  if (isSessionSocketTrulyActive('main', mainSock)) {
+    return mainSock;
+  }
+  for (const [sid, entry] of vipSubSockets.entries()) {
+    if (isSessionSocketTrulyActive(sid, entry.sock)) {
+      return entry.sock;
+    }
+  }
+  return null;
 }
 
 export function getBotSnapshot() {
@@ -1459,6 +1869,7 @@ export function getBotSnapshot() {
   for (const entry of vipSubSockets.values()) {
     subSessions.push(entry.info);
   }
+  const activeRouting = refreshActiveIdsRegistry('snapshot');
 
   return {
     status: botState.status,
@@ -1472,6 +1883,7 @@ export function getBotSnapshot() {
     uptimeSeconds: Math.floor((Date.now() - botState.startedAt) / 1000),
     subSessions,
     persistedSessions: listSavedSessionIds({ registeredOnly: true }),
+    activeRouting,
   };
 }
 
@@ -1538,7 +1950,9 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
   if (mainSock) {
     const prevSock = mainSock;
     mainSock = null;
+    detachBotHandlersFromSocket(prevSock, 'main restart');
     forceCloseSocket(prevSock);
+    refreshActiveIdsRegistry('main_restarting');
   }
 
   const cfg = loadConfig();
@@ -1729,6 +2143,13 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
         };
         logger.info('connection', `${cfg.botName} connected successfully as +${phone}`);
 
+        attachBotHandlersToActiveSocket({
+          sock,
+          sessionKey: 'main',
+          isCurrentGeneration: () => myGen === mainBotGeneration && mainSock === sock,
+        });
+        refreshActiveIdsRegistry('main_open');
+
         handleSessionOpenActions({
           sock,
           sessionKey: 'main',
@@ -1740,6 +2161,7 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
       if (connection === 'close') {
         if (mainFallbackTimer) clearTimeout(mainFallbackTimer);
         if (mainSock !== sock || myGen !== mainBotGeneration) {
+          detachBotHandlersFromSocket(sock, 'stale main close');
           return;
         }
         const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
@@ -1750,6 +2172,7 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
         botState.connectedUser = null;
         botState.connectingSince = 0;
         mainSock = null;
+        detachBotHandlersFromSocket(sock, reasonText);
         forceCloseSocket(sock);
 
         if (statusCode === DisconnectReason.connectionReplaced) {
@@ -1762,6 +2185,7 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
           if (disposition === 'retry_overlap' && hasSavedSessionAuth('main')) {
             botState.status = 'connecting';
             botState.connectingSince = Date.now();
+            refreshActiveIdsRegistry('main_overlap_440');
             logger.warn('connection', 'Deploy overlap replaced socket briefly (440). Reclaiming main session in 4s...');
             if (reconnectTimer) clearTimeout(reconnectTimer);
             reconnectTimer = setTimeout(() => {
@@ -1777,6 +2201,7 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
           botState.pairingCode = null;
           botState.reconnectAttempts = 0;
           botState.lastError = 'Session replaced by another device. Auto-reconnect halted cleanly.';
+          refreshActiveIdsRegistry('main_replaced_440');
           logger.security('connection', 'Session replaced by external device (440). Auto-reconnect halted.');
           return;
         }
@@ -1789,6 +2214,7 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
           botState.pairingCode = null;
           botState.reconnectAttempts = 0;
           botState.lastError = 'Device unlinked or logged out from WhatsApp. Reset main session and pair again.';
+          refreshActiveIdsRegistry(`main_terminal_${String(statusCode ?? 'unknown')}`);
           logger.security(
             'connection',
             `Clean unlink/logout detected (code=${String(statusCode ?? 'unknown')}). Auto-reconnect halted.`
@@ -1802,6 +2228,7 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
           botState.connectingSince = Date.now();
           botState.pairingCode = null;
           botState.lastError = null;
+          refreshActiveIdsRegistry('main_515_restart');
           logger.info('connection', 'WhatsApp pairing verified (515). Completing fast socket handshake...');
           if (reconnectTimer) clearTimeout(reconnectTimer);
           reconnectTimer = setTimeout(() => {
@@ -1819,6 +2246,7 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
 
         vipStore.markSessionStatus('main', 'offline');
         botState.status = 'disconnected';
+        refreshActiveIdsRegistry(`main_close:${reasonText}`);
         if (statusCode === 405) {
           botState.lastError =
             'WhatsApp rejected client handshake (405). Refreshed client version — please try again.';
@@ -1844,119 +2272,12 @@ export async function startMainBot(options?: { pairingPhone?: string }): Promise
         }
       }
     });
-
-    sock.ev.on('messages.upsert', ({ messages, type, requestId }) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      lastSocketRxAt.set(sock, Date.now());
-      void processSocketUpsertMessages(sock, messages, type, 'main', requestId);
-    });
-
-    sock.ev.on('messages.update', (updates) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      lastSocketRxAt.set(sock, Date.now());
-      processSocketMessageUpdates(sock, updates, 'main');
-    });
-
-    sock.ev.on('messaging-history.set', ({ chats, messages }) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      for (const c of chats || []) {
-        if (c.id && c.id !== 'status@broadcast') {
-          upsertSessionChatMeta(
-            'main',
-            normalizeBareJid(c.id),
-            c.name || undefined,
-            toTimestampMs(c.conversationTimestamp) || undefined
-          );
-        }
-      }
-      for (const msg of messages || []) {
-        try {
-          if (msg.message && msg.key?.remoteJid !== 'status@broadcast') {
-            const check = inspectMessagePayload(msg.message);
-            if (check.isThreat) {
-              sanitizeMessageInPlace(msg);
-              continue;
-            }
-          }
-          if (msg.key?.remoteJid === 'status@broadcast' || hasGroupStatusMedia(msg.message)) {
-            void recordBroadcastStatus(sock, msg, 'main');
-          }
-          cacheMessage(msg);
-          void precacheViewOnceMedia(
-            sock,
-            msg,
-            hasUnavailableViewOnceKey(msg.key?.id) ? { forceCache: true } : undefined
-          );
-          void recordSocketMessageToLiveStore(sock, 'main', msg);
-        } catch {
-          // Ignore malformed history sync item
-        }
-      }
-    });
-
-    sock.ev.on('chats.upsert', (chats) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      for (const c of chats) {
-        if (c.id && c.id !== 'status@broadcast') {
-          upsertSessionChatMeta(
-            'main',
-            normalizeBareJid(c.id),
-            c.name || undefined,
-            toTimestampMs(c.conversationTimestamp) || undefined
-          );
-        }
-      }
-    });
-
-    sock.ev.on('chats.update', (updates) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      for (const c of updates) {
-        if (c.id && c.id !== 'status@broadcast') {
-          upsertSessionChatMeta(
-            'main',
-            normalizeBareJid(c.id),
-            c.name || undefined,
-            toTimestampMs(c.conversationTimestamp) || undefined
-          );
-        }
-      }
-    });
-
-    sock.ev.on('group-participants.update', async (update) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      await handleGroupParticipantsUpdate(sock, update);
-    });
-
-    sock.ev.on('groups.update', (updates) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      for (const g of updates) {
-        if (g.id) invalidateGroupMetadataCache(g.id);
-      }
-    });
-
-    sock.ev.on('contacts.upsert', (contacts) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      for (const c of contacts) {
-        rememberUserName(c.id, c.notify || c.name || c.verifiedName);
-      }
-    });
-
-    sock.ev.on('contacts.update', (contacts) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      for (const c of contacts) {
-        rememberUserName(c.id, c.notify || c.name || c.verifiedName);
-      }
-    });
-
-    sock.ev.on('call', (calls) => {
-      if (myGen !== mainBotGeneration || mainSock !== sock) return;
-      void handleIncomingCalls(sock, calls);
-    });
   } catch (err) {
     if (myGen !== mainBotGeneration) return;
     botState.status = 'disconnected';
     botState.connectingSince = 0;
     botState.lastError = (err as Error).message;
+    refreshActiveIdsRegistry('main_startup_error');
     logger.error('connection', `Bot startup failure: ${(err as Error).message}`);
   }
 }
@@ -1975,6 +2296,7 @@ export async function disconnectMainBot(clearSession = false): Promise<void> {
   if (mainSock) {
     const prev = mainSock;
     mainSock = null;
+    detachBotHandlersFromSocket(prev, clearSession ? 'main logout' : 'main disconnect');
     try {
       if (clearSession) {
         await prev.logout().catch(() => {});
@@ -1997,6 +2319,7 @@ export async function disconnectMainBot(clearSession = false): Promise<void> {
   botState.pairingCode = null;
   botState.connectedUser = null;
   botState.lastError = null;
+  refreshActiveIdsRegistry(clearSession ? 'main_logged_out' : 'main_disconnected');
   logger.info('connection', clearSession ? 'Main session cleared and stopped.' : 'Main bot stopped.');
 }
 
@@ -2022,7 +2345,9 @@ async function connectSubSession(params: {
   const existingSocket = vipSubSockets.get(sessionId);
   if (existingSocket) {
     vipSubSockets.delete(sessionId);
+    detachBotHandlersFromSocket(existingSocket.sock, `${sessionId} restart`);
     forceCloseSocket(existingSocket.sock);
+    refreshActiveIdsRegistry(`sub_restarting:${sessionId}`);
   }
 
   const [{ state, saveCreds }, version] = await Promise.all([
@@ -2189,6 +2514,15 @@ async function connectSubSession(params: {
       };
       logger.info('pairing', `Session ${sessionId} connected to WhatsApp as +${connectedPhone}`);
 
+      attachBotHandlersToActiveSocket({
+        sock,
+        sessionKey: sessionId,
+        isCurrentGeneration: () =>
+          subSessionGenerations.get(sessionId) === mySubGen &&
+          vipSubSockets.get(sessionId)?.sock === sock,
+      });
+      refreshActiveIdsRegistry(`sub_open:${sessionId}`);
+
       handleSessionOpenActions({
         sock,
         sessionKey: sessionId,
@@ -2197,6 +2531,7 @@ async function connectSubSession(params: {
       });
     } else if (connection === 'close') {
       subConnectingSince.set(sessionId, 0);
+      detachBotHandlersFromSocket(sock, `sub close ${sessionId}`);
       forceCloseSocket(sock);
       const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
       const reasonText = (lastDisconnect?.error as Error | undefined)?.message || 'Disconnected';
@@ -2213,6 +2548,7 @@ async function connectSubSession(params: {
         }
         if (disposition === 'retry_overlap' && hasSavedSessionAuth(sessionId)) {
           sessionInfo.status = 'connecting';
+          refreshActiveIdsRegistry(`sub_overlap_440:${sessionId}`);
           logger.warn('pairing', `Deploy overlap replaced ${sessionId} briefly (440). Reclaiming in 4s...`);
           const prevTimer = vipReconnectTimers.get(sessionId);
           if (prevTimer) clearTimeout(prevTimer);
@@ -2233,6 +2569,7 @@ async function connectSubSession(params: {
         vipSubSockets.delete(sessionId);
         pendingFreshPairs.delete(sessionId);
         vipStore.markSessionStatus(sessionId, 'logged_out');
+        refreshActiveIdsRegistry(`sub_replaced_440:${sessionId}`);
         logger.security('pairing', `Session ${sessionId} replaced externally (code=440).`);
         return;
       }
@@ -2242,6 +2579,7 @@ async function connectSubSession(params: {
         vipSubSockets.delete(sessionId);
         pendingFreshPairs.delete(sessionId);
         vipStore.markSessionStatus(sessionId, 'logged_out');
+        refreshActiveIdsRegistry(`sub_terminal:${sessionId}`);
         logger.security(
           'pairing',
           `Session ${sessionId} unlinked/logged out (code=${String(statusCode ?? 'unknown')}).`
@@ -2255,6 +2593,7 @@ async function connectSubSession(params: {
       if (statusCode === DisconnectReason.restartRequired) {
         sessionInfo.status = 'connecting';
         subConnectingSince.set(sessionId, Date.now());
+        refreshActiveIdsRegistry(`sub_515_restart:${sessionId}`);
         logger.info('pairing', `Pairing verified for +${cleanPhone} (515). Completing fast WhatsApp login...`);
         const prevTimer = vipReconnectTimers.get(sessionId);
         if (prevTimer) clearTimeout(prevTimer);
@@ -2278,6 +2617,7 @@ async function connectSubSession(params: {
 
       vipStore.markSessionStatus(sessionId, 'offline');
       vipSubSockets.delete(sessionId);
+      refreshActiveIdsRegistry(`sub_close:${sessionId}:${reasonText}`);
       if (hasSavedSessionAuth(sessionId)) {
         sessionInfo.status = 'connecting';
         const delayMs = Math.min(30_000, 1000 * Math.pow(1.6, Math.min(reconnectAttempt, 6))) + getRandomDelayMs(150, 500);
@@ -2302,114 +2642,6 @@ async function connectSubSession(params: {
         sessionInfo.status = 'disconnected';
       }
     }
-  });
-
-  sock.ev.on('messages.upsert', ({ messages, type, requestId }) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    lastSocketRxAt.set(sock, Date.now());
-    void processSocketUpsertMessages(sock, messages, type, sessionId, requestId);
-  });
-
-  sock.ev.on('messages.update', (updates) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    lastSocketRxAt.set(sock, Date.now());
-    processSocketMessageUpdates(sock, updates, sessionId);
-  });
-
-  sock.ev.on('messaging-history.set', ({ chats, messages }) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    for (const c of chats || []) {
-      if (c.id && c.id !== 'status@broadcast') {
-        upsertSessionChatMeta(
-          sessionId,
-          normalizeBareJid(c.id),
-          c.name || undefined,
-          toTimestampMs(c.conversationTimestamp) || undefined
-        );
-      }
-    }
-    for (const m of messages || []) {
-      try {
-        if (m.message && m.key?.remoteJid !== 'status@broadcast') {
-          const check = inspectMessagePayload(m.message);
-          if (check.isThreat) {
-            sanitizeMessageInPlace(m);
-            continue;
-          }
-        }
-        if (m.key?.remoteJid === 'status@broadcast' || hasGroupStatusMedia(m.message)) {
-          void recordBroadcastStatus(sock, m, sessionId);
-        }
-        cacheMessage(m);
-        void precacheViewOnceMedia(
-          sock,
-          m,
-          hasUnavailableViewOnceKey(m.key?.id) ? { forceCache: true } : undefined
-        );
-        void recordSocketMessageToLiveStore(sock, sessionId, m);
-      } catch {
-        // Ignore malformed history sync item
-      }
-    }
-  });
-
-  sock.ev.on('chats.upsert', (chats) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    for (const c of chats) {
-      if (c.id && c.id !== 'status@broadcast') {
-        upsertSessionChatMeta(
-          sessionId,
-          normalizeBareJid(c.id),
-          c.name || undefined,
-          toTimestampMs(c.conversationTimestamp) || undefined
-        );
-      }
-    }
-  });
-
-  sock.ev.on('chats.update', (updates) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    for (const c of updates) {
-      if (c.id && c.id !== 'status@broadcast') {
-        upsertSessionChatMeta(
-          sessionId,
-          normalizeBareJid(c.id),
-          c.name || undefined,
-          toTimestampMs(c.conversationTimestamp) || undefined
-        );
-      }
-    }
-  });
-
-  sock.ev.on('group-participants.update', async (update) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    await handleGroupParticipantsUpdate(sock, update);
-  });
-
-  sock.ev.on('groups.update', (updates) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    for (const g of updates) {
-      if (g.id) invalidateGroupMetadataCache(g.id);
-    }
-  });
-
-  sock.ev.on('contacts.upsert', (contacts) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    for (const c of contacts) {
-      rememberUserName(c.id, c.notify || c.name || c.verifiedName);
-    }
-  });
-
-  sock.ev.on('contacts.update', (contacts) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    for (const c of contacts) {
-      rememberUserName(c.id, c.notify || c.name || c.verifiedName);
-    }
-  });
-
-  sock.ev.on('call', (calls) => {
-    if (subSessionGenerations.get(sessionId) !== mySubGen || vipSubSockets.get(sessionId)?.sock !== sock) return;
-    void handleIncomingCalls(sock, calls);
   });
 
   return { sock, info: sessionInfo, pairingCodePromise };
@@ -2486,16 +2718,17 @@ export async function sendDashboardBroadcast(text: string): Promise<{
   total: number;
   message: string;
 }> {
-  if (!mainSock || botState.status !== 'connected') {
+  const targetSock = getPreferredActiveSocket();
+  if (!targetSock) {
     return {
       ok: false,
       sent: 0,
       total: 0,
-      message: 'Connect the main WhatsApp bot session first to broadcast to live groups.',
+      message: 'No active connected WhatsApp session available to broadcast to live groups.',
     };
   }
   const cfg = loadConfig();
-  const groupsMap = await mainSock.groupFetchAllParticipating();
+  const groupsMap = await targetSock.groupFetchAllParticipating();
   const allJids = Object.keys(groupsMap);
 
   if (allJids.length > cfg.maxBroadcastTargets) {
@@ -2515,7 +2748,7 @@ export async function sendDashboardBroadcast(text: string): Promise<{
   for (let i = 0; i < targetJids.length; i += 1) {
     const jid = targetJids[i];
     try {
-      await mainSock.sendMessage(jid, { text: `*${cfg.botName} Broadcast*\n\n${text}` });
+      await targetSock.sendMessage(jid, { text: `*${cfg.botName} Broadcast*\n\n${text}` });
       sent += 1;
     } catch {
       // Skip failed group
@@ -3065,12 +3298,13 @@ function ensureKeepAliveWatchdog(): void {
         // 1. Detect half-dead, stuck, or silently wedged Main WebSocket
         if (botState.status === 'connected') {
           if (isSocketWsDead(mainSock)) {
-            logger.warn('watchdog', 'Main WebSocket became stale/closed while marked connected. Reconnecting...');
+            logger.warn('watchdog', 'Main WebSocket became stale/closed while marked connected. Detaching & reconnecting...');
             const deadSock = mainSock;
             mainBotGeneration += 1;
             mainSock = null;
             botState.status = 'disconnected';
             botState.connectedUser = null;
+            detachBotHandlersFromSocket(deadSock, 'watchdog dead ws');
             forceCloseSocket(deadSock);
             void startMainBot();
           } else if (mainSock) {
@@ -3082,12 +3316,13 @@ function ensureKeepAliveWatchdog(): void {
               if (!alive && mainSock === targetSock) {
                 logger.warn(
                   'watchdog',
-                  'Main socket failed active keepalive ping probe (wedged/half-open TCP). Force-reconnecting...'
+                  'Main socket failed active keepalive ping probe (wedged/half-open TCP). Detaching & force-reconnecting...'
                 );
                 mainBotGeneration += 1;
                 mainSock = null;
                 botState.status = 'disconnected';
                 botState.connectedUser = null;
+                detachBotHandlersFromSocket(targetSock, 'watchdog ping failed');
                 forceCloseSocket(
                   targetSock,
                   new Boom('Keepalive ping probe failed', { statusCode: DisconnectReason.connectionLost })
@@ -3110,6 +3345,7 @@ function ensureKeepAliveWatchdog(): void {
           mainSock = null;
           botState.status = 'disconnected';
           botState.connectingSince = 0;
+          detachBotHandlersFromSocket(hungSock, 'watchdog connecting timeout');
           forceCloseSocket(hungSock);
           void startMainBot();
         } else if (
@@ -3125,11 +3361,18 @@ function ensureKeepAliveWatchdog(): void {
         }
 
         // 2. Check all sub-sessions for dead WS, silent half-open freeze, or stuck connecting state
+        const loggedOutSessionIds = new Set(
+          vipStore
+            .listPairedUsers()
+            .filter((u) => u.status === 'logged_out')
+            .map((u) => u.sessionId || `vip_${normalizePhone(u.number)}`)
+        );
         const savedIds = listSavedSessionIds({ registeredOnly: true });
         const toRestore: string[] = [];
         for (const sessId of savedIds) {
           if (!sessId.startsWith('vip_')) continue;
           const active = vipSubSockets.get(sessId);
+          if (!active && loggedOutSessionIds.has(sessId)) continue;
           const hasPending = vipReconnectTimers.has(sessId);
           let subNeedsRecover = false;
 
@@ -3146,7 +3389,7 @@ function ensureKeepAliveWatchdog(): void {
                 if (!subAlive && vipSubSockets.get(sessId)?.sock === active.sock) {
                   logger.warn(
                     'watchdog',
-                    `Session ${sessId} failed active keepalive probe (half-open/wedged). Force-reconnecting...`
+                    `Session ${sessId} failed active keepalive probe (half-open/wedged). Detaching & force-reconnecting...`
                   );
                   subNeedsRecover = true;
                 }
@@ -3156,6 +3399,7 @@ function ensureKeepAliveWatchdog(): void {
               subSessionGenerations.set(sessId, (subSessionGenerations.get(sessId) || 0) + 1);
               active.info.status = 'disconnected';
               vipSubSockets.delete(sessId);
+              detachBotHandlersFromSocket(active.sock, `watchdog ${sessId}`);
               forceCloseSocket(
                 active.sock,
                 new Boom('Sub-session keepalive probe failed', {
@@ -3174,6 +3418,7 @@ function ensureKeepAliveWatchdog(): void {
             active.info.status = 'disconnected';
             subConnectingSince.set(sessId, 0);
             vipSubSockets.delete(sessId);
+            detachBotHandlersFromSocket(active.sock, `watchdog ${sessId} connecting timeout`);
             forceCloseSocket(active.sock);
             subNeedsRecover = true;
           }
@@ -3185,11 +3430,16 @@ function ensureKeepAliveWatchdog(): void {
                 active.info.status !== 'connecting' &&
                 active.info.status !== 'pairing_ready' &&
                 active.info.status !== 'logged_out')) &&
-            !hasPending
+            !hasPending &&
+            !loggedOutSessionIds.has(sessId)
           ) {
             toRestore.push(sessId);
           }
         }
+
+        // Refresh Active ID registry and auto-transfer primary routing if any active session dropped
+        refreshActiveIdsRegistry('watchdog');
+
         if (toRestore.length > 0) {
           await restoreSessionsInBatches(toRestore.slice(0, 20));
         }
@@ -3259,13 +3509,16 @@ export function closeAllSocketsGracefully(): void {
   if (mainSock) {
     const prev = mainSock;
     mainSock = null;
+    detachBotHandlersFromSocket(prev, 'graceful shutdown');
     forceCloseSocket(prev);
   }
   for (const [sid, entry] of vipSubSockets.entries()) {
     subSessionGenerations.set(sid, (subSessionGenerations.get(sid) || 0) + 1);
+    detachBotHandlersFromSocket(entry.sock, `graceful shutdown ${sid}`);
     forceCloseSocket(entry.sock);
   }
   vipSubSockets.clear();
+  refreshActiveIdsRegistry('shutdown');
 }
 
 export function initializeSavedSessionOnBoot(): void {
@@ -3320,10 +3573,7 @@ export function initializeSavedSessionOnBoot(): void {
 
   ensureKeepAliveWatchdog();
   startReminderScheduler(async (chatId, text, mentions) => {
-    const targetSock =
-      mainSock && botState.status === 'connected'
-        ? mainSock
-        : Array.from(vipSubSockets.values()).find((e) => e.info.status === 'connected')?.sock || null;
+    const targetSock = getPreferredActiveSocket();
     if (!targetSock) return false;
     try {
       await targetSock.sendMessage(chatId, {
@@ -4158,6 +4408,7 @@ export async function executeSessionAccountAction(
     if (existing) {
       subSessionGenerations.set(cleanId, (subSessionGenerations.get(cleanId) || 0) + 1);
       vipSubSockets.delete(cleanId);
+      detachBotHandlersFromSocket(existing.sock, clearSession ? `${cleanId} logout` : `${cleanId} disconnect`);
       try {
         if (clearSession) await existing.sock.logout().catch(() => {});
         forceCloseSocket(existing.sock);
@@ -4170,9 +4421,11 @@ export async function executeSessionAccountAction(
       pendingFreshPairs.delete(cleanId);
       vipStore.markSessionStatus(cleanId, 'logged_out');
       clearSessionChatData(cleanId);
+      refreshActiveIdsRegistry(`sub_logout:${cleanId}`);
       return { ok: true, message: 'User session unlinked & cleared.' };
     }
     vipStore.markSessionStatus(cleanId, 'offline');
+    refreshActiveIdsRegistry(`sub_disconnect:${cleanId}`);
     return { ok: true, message: 'User session disconnected cleanly.' };
   }
 

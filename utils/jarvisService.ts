@@ -467,17 +467,35 @@ export async function synthesizeJarvisFemaleVoice(
 
   const hasFfmpeg = await isFfmpegAvailable();
   if (!hasFfmpeg) {
-    logger.error(
-      'assistant',
-      'FFmpeg is unavailable; refusing to send raw audio as WhatsApp PTT voice note.'
-    );
+    const ffmpegMsg =
+      'FFmpeg binary is unavailable; cannot encode audio into WhatsApp OGG/Opus PTT voice note.';
+    logger.error('assistant', ffmpegMsg);
+    recordVoiceDiagnostic({
+      status: 'error',
+      requestedVoiceId: exactVoiceId,
+      actualVoiceId: exactVoiceId,
+      actualProvider: null,
+      fallbackTriggered: false,
+      httpStatus: null,
+      message: ffmpegMsg,
+    });
     return null;
   }
 
   try {
     const voice = await convertAudioPartsToWhatsAppVoice(rawAudioParts, audioExt);
     if (!voice?.buffer || voice.buffer.length === 0) {
-      logger.error('assistant', 'FFmpeg OGG/Opus conversion produced an empty voice note buffer.');
+      const emptyOggMsg = 'FFmpeg OGG/Opus conversion produced an empty voice note buffer.';
+      logger.error('assistant', emptyOggMsg);
+      recordVoiceDiagnostic({
+        status: 'error',
+        requestedVoiceId: exactVoiceId,
+        actualVoiceId: exactVoiceId,
+        actualProvider: null,
+        fallbackTriggered: false,
+        httpStatus: null,
+        message: emptyOggMsg,
+      });
       return null;
     }
     return {
@@ -491,10 +509,229 @@ export async function synthesizeJarvisFemaleVoice(
       fallbackTriggered: false,
     };
   } catch (ffmpegErr) {
-    logger.error(
-      'assistant',
-      `FFmpeg OGG/Opus encode failed (elevenlabs / ${exactVoiceId}): ${(ffmpegErr as Error).message}`
-    );
+    const encodeErrMsg = `FFmpeg OGG/Opus encode failed (elevenlabs / ${exactVoiceId}): ${(ffmpegErr as Error).message}`;
+    logger.error('assistant', encodeErrMsg);
+    recordVoiceDiagnostic({
+      status: 'error',
+      requestedVoiceId: exactVoiceId,
+      actualVoiceId: exactVoiceId,
+      actualProvider: null,
+      fallbackTriggered: false,
+      httpStatus: null,
+      message: encodeErrMsg,
+    });
     return null;
   }
 }
+
+export interface FullVoicePipelineDiagnosticResult {
+  ok: boolean;
+  checkedAt: string;
+  keys: {
+    groqReady: boolean;
+    groqSource: 'database' | 'env' | 'none';
+    groqPreview: string;
+    elevenLabsReady: boolean;
+    elevenLabsSource: 'database' | 'env' | 'none';
+    elevenLabsPreview: string;
+  };
+  mapping: {
+    voiceId: string;
+    voiceIdSource: 'database' | 'env' | 'default';
+    characterLabel: string;
+    exactMatch: boolean;
+  };
+  groq: {
+    ok: boolean;
+    replyPreview?: string;
+    error?: string;
+  };
+  elevenlabs: {
+    ok: boolean;
+    httpStatus: number | null;
+    mp3Bytes: number;
+    diagnostic: VoiceDiagnosticState;
+  };
+  whatsappFormat: {
+    ffmpegAvailable: boolean;
+    ok: boolean;
+    mimetype: 'audio/ogg; codecs=opus';
+    oggBytes: number;
+    seconds: number;
+    waveformBars: number;
+    error?: string;
+  };
+}
+
+export async function runFullVoicePipelineDiagnostic(opts?: {
+  voiceIdOverride?: string;
+  testPrompt?: string;
+}): Promise<FullVoicePipelineDiagnosticResult> {
+  await vipStore.refreshRuntimeApiKeysLive();
+
+  const summary = getJarvisStatusSummary();
+  const targetVoiceId = (opts?.voiceIdOverride || summary.voiceId || resolveJarvisVoiceId()).trim();
+  const savedEntry = vipStore.listSavedVoiceIds().find((v) => v.id === targetVoiceId);
+  const presetEntry = FEMALE_VOICE_PRESETS.find((p) => p.elevenLabsId === targetVoiceId);
+  const characterLabel = savedEntry?.label || presetEntry?.characterName || 'Custom Voice';
+
+  // Stage 2: Verify Groq text generation
+  let groqOk = false;
+  let groqReplyPreview = '';
+  let groqError: string | undefined;
+  if (!summary.groqReady) {
+    groqError = 'GROQ_API_KEY is not configured.';
+  } else {
+    try {
+      const reply = await generateJarvisReply(
+        opts?.testPrompt || 'Assalam o Alaikum, kaise ho? Short Urdu jawab do.',
+        { senderName: 'Diagnostic' }
+      );
+      groqReplyPreview = buildVoiceSpeechWithPromo(reply, false);
+      groqOk = Boolean(groqReplyPreview);
+      if (!groqOk) {
+        groqError = 'Groq returned empty speakable text.';
+      }
+    } catch (err) {
+      groqError = (err as Error).message || 'Groq chat completion failed.';
+    }
+  }
+
+  // Stage 3: Verify ElevenLabs TTS synthesis with exact targetVoiceId
+  const speechInput = groqReplyPreview || 'Assalam o Alaikum, main bilkul theek hoon.';
+  const elevenKey = resolveElevenLabsApiKey();
+  let elOk = false;
+  let mp3Buffer: Buffer | null = null;
+  let diagnostic: VoiceDiagnosticState;
+
+  if (!elevenKey) {
+    diagnostic = recordVoiceDiagnostic({
+      status: 'missing_key',
+      requestedVoiceId: targetVoiceId,
+      actualVoiceId: targetVoiceId,
+      actualProvider: null,
+      fallbackTriggered: false,
+      httpStatus: null,
+      message: 'ELEVENLABS_API_KEY is not configured yet.',
+    });
+  } else {
+    try {
+      const res = await callElevenLabsTtsApi(speechInput, targetVoiceId, elevenKey);
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        const classified = classifyElevenLabsHttpError(res.status, errBody, targetVoiceId);
+        diagnostic = recordVoiceDiagnostic({
+          status: classified.status,
+          requestedVoiceId: targetVoiceId,
+          actualVoiceId: targetVoiceId,
+          actualProvider: null,
+          fallbackTriggered: false,
+          httpStatus: res.status,
+          message: classified.message,
+        });
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length === 0) {
+          diagnostic = recordVoiceDiagnostic({
+            status: 'error',
+            requestedVoiceId: targetVoiceId,
+            actualVoiceId: targetVoiceId,
+            actualProvider: null,
+            fallbackTriggered: false,
+            httpStatus: res.status,
+            message: `ElevenLabs returned HTTP ${res.status} with an empty MP3 audio buffer for ${targetVoiceId}.`,
+          });
+        } else {
+          mp3Buffer = buf;
+          elOk = true;
+          diagnostic = recordVoiceDiagnostic({
+            status: 'ok',
+            requestedVoiceId: targetVoiceId,
+            actualVoiceId: targetVoiceId,
+            actualProvider: 'elevenlabs',
+            fallbackTriggered: false,
+            httpStatus: 200,
+            message: `Verified ${characterLabel} (${targetVoiceId}): Groq text + ElevenLabs MP3 (${buf.length} bytes) ready.`,
+          });
+        }
+      }
+    } catch (elErr) {
+      diagnostic = recordVoiceDiagnostic({
+        status: 'error',
+        requestedVoiceId: targetVoiceId,
+        actualVoiceId: targetVoiceId,
+        actualProvider: null,
+        fallbackTriggered: false,
+        httpStatus: null,
+        message: `ElevenLabs request failed for ${targetVoiceId}: ${(elErr as Error).message}`,
+      });
+    }
+  }
+
+  // Stage 4: Verify FFmpeg OGG/Opus PTT encoding (using generated MP3 when available)
+  const ffmpegAvailable = await isFfmpegAvailable();
+  let whatsappOk = false;
+  let oggBytes = 0;
+  let seconds = 0;
+  let waveformBars = 0;
+  let ffmpegError: string | undefined;
+
+  if (!ffmpegAvailable) {
+    ffmpegError = 'FFmpeg binary not available.';
+  } else if (mp3Buffer && mp3Buffer.length > 0) {
+    try {
+      const encoded = await convertAudioPartsToWhatsAppVoice([mp3Buffer], 'mp3');
+      oggBytes = encoded.buffer.length;
+      seconds = encoded.seconds;
+      waveformBars = encoded.waveform.length;
+      whatsappOk = oggBytes > 0;
+      if (!whatsappOk) {
+        ffmpegError = 'FFmpeg produced an empty OGG/Opus buffer.';
+      }
+    } catch (err) {
+      ffmpegError = (err as Error).message || 'FFmpeg OGG/Opus conversion failed.';
+    }
+  } else {
+    ffmpegError = 'Skipped OGG/Opus check because ElevenLabs did not return an MP3 buffer.';
+  }
+
+  return {
+    ok: groqOk && elOk && whatsappOk,
+    checkedAt: new Date().toISOString(),
+    keys: {
+      groqReady: summary.groqReady,
+      groqSource: summary.groqSource,
+      groqPreview: summary.groqPreview,
+      elevenLabsReady: summary.elevenLabsReady,
+      elevenLabsSource: summary.elevenLabsSource,
+      elevenLabsPreview: summary.elevenLabsPreview,
+    },
+    mapping: {
+      voiceId: targetVoiceId,
+      voiceIdSource: opts?.voiceIdOverride ? 'database' : summary.voiceIdSource,
+      characterLabel,
+      exactMatch: diagnostic.requestedVoiceId === diagnostic.actualVoiceId,
+    },
+    groq: {
+      ok: groqOk,
+      ...(groqReplyPreview ? { replyPreview: groqReplyPreview } : {}),
+      ...(groqError ? { error: groqError } : {}),
+    },
+    elevenlabs: {
+      ok: elOk,
+      httpStatus: diagnostic.httpStatus,
+      mp3Bytes: mp3Buffer?.length || 0,
+      diagnostic,
+    },
+    whatsappFormat: {
+      ffmpegAvailable,
+      ok: whatsappOk,
+      mimetype: 'audio/ogg; codecs=opus',
+      oggBytes,
+      seconds,
+      waveformBars,
+      ...(ffmpegError ? { error: ffmpegError } : {}),
+    },
+  };
+}
+

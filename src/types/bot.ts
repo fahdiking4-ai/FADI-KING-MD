@@ -41,6 +41,71 @@ export interface VoiceDiagnosticView {
   checkedAt: string | null;
 }
 
+export interface FullVoicePipelineDiagnosticView {
+  ok: boolean;
+  checkedAt: string;
+  keys: {
+    groqReady: boolean;
+    groqSource: 'database' | 'env' | 'none';
+    groqPreview: string;
+    elevenLabsReady: boolean;
+    elevenLabsSource: 'database' | 'env' | 'none';
+    elevenLabsPreview: string;
+  };
+  mapping: {
+    voiceId: string;
+    voiceIdSource: 'database' | 'env' | 'default';
+    characterLabel: string;
+    exactMatch: boolean;
+  };
+  groq: {
+    ok: boolean;
+    replyPreview?: string;
+    error?: string;
+  };
+  elevenlabs: {
+    ok: boolean;
+    httpStatus: number | null;
+    mp3Bytes: number;
+    diagnostic: VoiceDiagnosticView;
+  };
+  whatsappFormat: {
+    ffmpegAvailable: boolean;
+    ok: boolean;
+    mimetype: 'audio/ogg; codecs=opus';
+    oggBytes: number;
+    seconds: number;
+    waveformBars: number;
+    error?: string;
+  };
+}
+
+export interface ActiveWhatsAppIdEntryView {
+  sessionId: string;
+  jid: string;
+  phone: string;
+  name: string;
+  isMain: boolean;
+  isPrimary: boolean;
+  attached: boolean;
+  connectedAt: string;
+  lastActivityAt: string;
+}
+
+export interface ActiveRoutingStateView {
+  activeIds: ActiveWhatsAppIdEntryView[];
+  primarySessionId: string | null;
+  totalActive: number;
+  transferCount: number;
+  lastTransfer: {
+    fromSessionId: string | null;
+    toSessionId: string | null;
+    reason: string;
+    timestamp: string;
+  } | null;
+  checkedAt: string;
+}
+
 export interface SavedVoiceIdEntry {
   id: string;
   label: string;
@@ -235,7 +300,9 @@ export interface BotStatusResponse {
     uptimeSeconds: number;
     subSessions: ActiveSessionInfo[];
     persistedSessions: string[];
+    activeRouting?: ActiveRoutingStateView;
   };
+  activeRouting?: ActiveRoutingStateView;
   config: BotConfigView;
   aiSettings?: AdminAiSettingsView;
   database?: {

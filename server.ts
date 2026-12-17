@@ -22,6 +22,7 @@ import {
   downloadSessionChatMedia,
   executeSessionAccountAction,
   executeSessionGroupAction,
+  getActiveIdsState,
   getActivePromoBroadcastSessions,
   getBotSnapshot,
   getLiveControlOverview,
@@ -69,10 +70,11 @@ import {
   type ReportActionType,
 } from './utils/reportStore.ts';
 import { vipStore, type VipTier } from './utils/vipStore.ts';
-import { isGroqConfigured, resolveGroqApiKey } from './utils/groqService.ts';
+import { clearGroqModelCache, isGroqConfigured, resolveGroqApiKey } from './utils/groqService.ts';
 import {
   DEFAULT_JARVIS_FEMALE_VOICE_ID,
   getJarvisStatusSummary,
+  runFullVoicePipelineDiagnostic,
 } from './utils/jarvisService.ts';
 import {
   clearVoiceProfileCache,
@@ -665,6 +667,7 @@ async function startServer(): Promise<void> {
 
     res.json({
       bot: snapshot,
+      activeRouting: snapshot.activeRouting,
       config: {
         botName: cfg.botName,
         ownerNumber: cfg.ownerNumber,
@@ -733,6 +736,14 @@ async function startServer(): Promise<void> {
       logs: logger.getRecent(40),
       pairingLogs: vipStore.getPairingLogs(25),
       blockedKeys: pairingRateLimiter.getActiveBlocks(),
+    });
+  });
+
+  app.get('/api/bot/active-ids', requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      ...getActiveIdsState(),
     });
   });
 
@@ -968,6 +979,10 @@ async function startServer(): Promise<void> {
 
     const railwaySync = await syncVariablesToRailway(railwayVars);
 
+    if (keyPatch.groqApiKey !== undefined) {
+      clearGroqModelCache();
+    }
+
     if (
       keyPatch.elevenLabsVoiceId !== undefined ||
       (keyPatch.addVoiceId !== undefined && activateAddedVoice) ||
@@ -1032,11 +1047,14 @@ async function startServer(): Promise<void> {
     }
     await vipStore.refreshRuntimeApiKeysLive();
     clearVoiceProfileCache();
-    const diagnostic = await verifyElevenLabsVoiceId(requestedVoiceId || undefined);
+    const pipeline = await runFullVoicePipelineDiagnostic({
+      voiceIdOverride: requestedVoiceId || undefined,
+    });
     const aiSettings = buildAdminAiSettingsPayload();
     return res.json({
-      ok: diagnostic.status === 'ok',
-      diagnostic,
+      ok: pipeline.ok,
+      diagnostic: pipeline.elevenlabs.diagnostic,
+      pipeline,
       aiSettings,
     });
   });

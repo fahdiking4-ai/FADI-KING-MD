@@ -3,12 +3,23 @@ import { vipStore } from './vipStore.ts';
 export const GROQ_CHAT_MODEL = 'openai/gpt-oss-120b';
 export const GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo';
 
+function stripOuterQuotes(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (
+    (clean.startsWith('"') && clean.endsWith('"')) ||
+    (clean.startsWith("'") && clean.endsWith("'"))
+  ) {
+    return clean.slice(1, -1).trim();
+  }
+  return clean;
+}
+
 function readRawGroqKey(): string {
-  const dbKey = (vipStore.getRuntimeApiKeys().groqApiKey || '').trim();
+  const dbKey = stripOuterQuotes(vipStore.getRuntimeApiKeys().groqApiKey || '');
   if (dbKey && dbKey !== 'MY_GROQ_API_KEY' && !dbKey.startsWith('MY_')) {
     return dbKey;
   }
-  const envKey = (process.env.GROQ_API_KEY || '').trim();
+  const envKey = stripOuterQuotes(process.env.GROQ_API_KEY || '');
   if (envKey && envKey !== 'MY_GROQ_API_KEY' && !envKey.startsWith('MY_')) {
     return envKey;
   }
@@ -57,6 +68,10 @@ const GROQ_CHAT_MODEL_CHAIN = [
 
 const preferredModelByKeySuffix = new Map<string, { model: string; expiresAt: number }>();
 
+export function clearGroqModelCache(): void {
+  preferredModelByKeySuffix.clear();
+}
+
 function stripReasoningArtifacts(raw: string): string {
   return String(raw || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -91,6 +106,7 @@ export async function groqChatCompletion(opts: GroqChatOptions): Promise<string>
       messages,
       temperature: typeof opts.temperature === 'number' ? opts.temperature : 0.65,
       max_tokens: Math.max(typeof opts.maxTokens === 'number' ? opts.maxTokens : 800, 750),
+      ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}),
     };
     if (opts.jsonMode) {
       bodyPayload.response_format = { type: 'json_object' };
